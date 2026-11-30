@@ -665,6 +665,23 @@ function getTransactions(opts) {
 }
 
 /**
+ * Spending across the last N months, ending at payload.month (inclusive). Read-only,
+ * so no lock. getState only carries one month's transactions; this backs the
+ * 3m / 6m / 12m view of the Spending tab.
+ */
+function getSpendingRange(payload) {
+  ensureSheets_();
+  payload = payload || {};
+  var month = payload.month || todayStr_().slice(0, 7);
+  var n = [1, 3, 6, 12].indexOf(Number(payload.months)) >= 0 ? Number(payload.months) : 1;
+  var from = addMonths_(month, -(n - 1));
+  var rows = readSheet_('Transactions').filter(function (t) {
+    return t.month >= from && t.month <= month;
+  });
+  return { month: month, months: n, transactions: groupTxns_(rows) };
+}
+
+/**
  * What went out of each category in a month, and what came in as income — counted
  * row by row, not from activity. Activity is net: a paycheck split straight into
  * Groceries (+100) followed by a $50 shop leaves activity at +50, which would read

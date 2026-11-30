@@ -13,6 +13,10 @@ var FILTER_ACCOUNT = '';
 var SHOW_SEARCH = false;
 var SEARCH = '';
 var SCHED_OPEN = false;
+// Spending can show the last N months ending at MONTH. Anything past one month is
+// fetched on its own (getSpendingRange), so it is cached like Reflect and dropped
+// with it whenever the budget changes.
+var SPEND_MONTHS = 1, SPEND_RANGE = null, SPEND_LOADING = '';
 var HOME_CLOSED = { summary: true };
 // Reflect is fetched on its own (getReflect), not part of the state a mutation returns,
 // so it is cached here and has to be dropped whenever the budget changes. REFLECT_GEN
@@ -20,8 +24,8 @@ var HOME_CLOSED = { summary: true };
 var REFLECT = null, REFLECT_GEN = 0, REFLECT_LOADING = -1;
 var BUSY = false;
 
-/** Any change to the budget makes the cached Reflect page stale. */
-function invalidateReflect() { REFLECT = null; REFLECT_GEN++; }
+/** Any change to the budget makes the cached Reflect page and Spending range stale. */
+function invalidateReflect() { REFLECT = null; REFLECT_GEN++; SPEND_RANGE = null; SPEND_LOADING = ''; }
 
 // "Average by category" card: how many months it looks at, which row is open,
 // and whether the list goes past the top few. Purely presentational.
@@ -508,7 +512,11 @@ function commitAssign(input, categoryId) {
 
 function renderSpending() {
   var el = document.getElementById('panel-spending');
-  var html = '';
+  var html = '<div class="spend-range"><span class="range-label">' + esc(spendRangeLabel()) + '</span>' +
+    '<div class="seg" role="group" aria-label="Months">' + [1, 3, 6, 12].map(function (n) {
+      return '<button class="' + (n === SPEND_MONTHS ? 'on' : '') + '" aria-pressed="' +
+             (n === SPEND_MONTHS) + '" onclick="setSpendMonths(' + n + ')">' + n + 'm</button>';
+    }).join('') + '</div></div>';
   if (SHOW_SEARCH) {
     html += '<div class="search-bar">' +
       '<input id="searchInput" type="search" placeholder="Search memo, category, account" value="' + esc(SEARCH) +
@@ -521,6 +529,41 @@ function renderSpending() {
   renderSpendingList();
 }
 
+function setSpendMonths(n) { SPEND_MONTHS = n; renderSpending(); }
+
+function spendRangeLabel() {
+  if (SPEND_MONTHS === 1) return monthLabel(MONTH);
+  var from = addMonths(MONTH, -(SPEND_MONTHS - 1));
+  return shortMonth(from) + ' ' + from.slice(0, 4) + ' – ' + shortMonth(MONTH) + ' ' + MONTH.slice(0, 4);
+}
+
+/**
+ * The transactions Spending lists: the state's own month for 1m, otherwise the
+ * cached range, or null while it is being fetched (the reply re-renders the list).
+ */
+function spendingTxns() {
+  if (SPEND_MONTHS === 1) return S.transactions;
+  if (SPEND_RANGE && SPEND_RANGE.month === MONTH && SPEND_RANGE.months === SPEND_MONTHS) {
+    return SPEND_RANGE.transactions;
+  }
+  var key = MONTH + '|' + SPEND_MONTHS;
+  if (SPEND_LOADING !== key) {
+    SPEND_LOADING = key;
+    api('getSpendingRange', { month: MONTH, months: SPEND_MONTHS }).then(function (r) {
+      if (SPEND_LOADING !== key) return;   // budget, month or range changed meanwhile
+      SPEND_LOADING = '';
+      SPEND_RANGE = r;
+      if (TAB === 'spending' && document.getElementById('spendList')) renderSpendingList();
+    }).catch(function (e) {
+      if (SPEND_LOADING !== key) return;
+      SPEND_LOADING = '';
+      var el = document.getElementById('spendList');
+      if (el) el.innerHTML = '<div class="loading">' + esc(cleanError(e)) + '</div>';
+    });
+  }
+  return null;
+}
+
 function txnSearchText(t) {
   return [t.memo, accountName(t.accountId), t.toAccountId ? accountName(t.toAccountId) : '']
     .concat(t.splits.map(function (s) { return categoryName(s.categoryId); }))
@@ -529,14 +572,16 @@ function txnSearchText(t) {
 
 function renderSpendingList() {
   var el = document.getElementById('spendList');
+  var all = spendingTxns();
+  if (!all) { el.innerHTML = '<div class="loading">Loading&hellip;</div>'; return; }
   var q = SEARCH.trim().toLowerCase();
-  var txns = S.transactions.filter(function (t) {
+  var txns = all.filter(function (t) {
     return (!FILTER_ACCOUNT || t.accountId === FILTER_ACCOUNT || t.toAccountId === FILTER_ACCOUNT) &&
            (!q || txnSearchText(t).indexOf(q) >= 0);
   });
 
-  if (!S.transactions.length && !(MONTH === S.today.slice(0, 7) && (S.upcoming || []).length)) {
-    el.innerHTML = emptyState('No transactions in ' + monthLabel(MONTH),
+  if (!all.length && !(MONTH === S.today.slice(0, 7) && (S.upcoming || []).length)) {
+    el.innerHTML = emptyState('No transactions in ' + spendRangeLabel(),
       'Tap the Transaction button to record what you spent, what came in, or money you ' +
       'moved between accounts.', 'Add a transaction', 'openTxn()');
     return;
@@ -679,6 +724,15 @@ function toggleSearch() {
 
 function filterAccount(id) { FILTER_ACCOUNT = id; renderSpendingList(); }
 
+// Accounts → Spending, filtered to one account. Opens the search bar so the account
+// select shows the active filter and can be cleared from there.
+function showAccountSpending(id) {
+  FILTER_ACCOUNT = id;
+  SEARCH = '';
+  SHOW_SEARCH = true;
+  setTab('spending');
+}
+
 // --- Accounts ---------------------------------------------------------------
 
 function renderAccounts() {
@@ -702,14 +756,17 @@ function renderAccounts() {
               '<span class="num">' + money(total) + '</span></div><div class="card">';
       list.forEach(function (a) {
         var pending = Math.abs(a.balance - a.cleared) > 0.005;
-        html += '<button class="acct' + (a.archived ? ' off' : '') + '" onclick="openAccount(\'' + a.id + '\')">' +
+        html += '<div class="acct-row' + (a.archived ? ' off' : '') + '">' +
+          '<button class="acct" onclick="showAccountSpending(\'' + a.id + '\')">' +
           '<span class="acct-ico ' + a.type + '">' + kind[2] + '</span>' +
           '<span class="label"><span class="name">' + esc(a.name) + (a.archived ? ' (archived)' : '') + '</span>' +
           (pending ? '<span class="sub num">' + money(a.cleared) + ' cleared</span>' : '') +
           (Math.abs(a.upcoming || 0) > 0.005 ? '<span class="sub num">' + money(a.upcoming, { plus: true }) +
             ' scheduled</span>' : '') + '</span>' +
           '<span class="bal num ' + (a.balance < -0.004 ? 'neg' : (a.balance > 0.004 ? 'pos' : '')) + '">' +
-          money(a.balance) + '</span></button>';
+          money(a.balance) + '</span></button>' +
+          iconBtn(ICON.dots, 'Account options', 'openAccount(\'' + a.id + '\')') +
+          '</div>';
       });
       html += '</div>';
     });
@@ -980,7 +1037,9 @@ function field(label, inner) {
 }
 
 function accountOptions(selected, filter) {
-  return S.accounts.filter(function (a) { return !a.archived && (!filter || filter(a)); })
+  return S.accounts.filter(function (a) {
+      return (!a.archived || a.id === selected) && (!filter || filter(a));
+    })
     .map(function (a) {
       return '<option value="' + a.id + '"' + (a.id === selected ? ' selected' : '') + '>' +
              esc(a.name) + '</option>';
@@ -1573,22 +1632,11 @@ function openAccount(id) {
       '<span class="amount num">' + money(a.balance) + '</span>' +
       '<span class="caption">' + kind + (a.type === 'credit' && a.balance < 0 ? ' — owed' : '') + '</span>' +
     '</div>' +
-    field('Set the balance to what the bank says',
-      '<div class="amount-field"><input id="acNewBalance" inputmode="decimal" placeholder="' +
-      a.balance.toFixed(2) + '"></div>') +
-    '<button class="btn" onclick="submitAdjust(\'' + a.id + '\')">Adjust balance</button>' +
     '<div class="inline-actions">' +
       '<button class="btn ghost" onclick="submitArchive(\'' + a.id + '\')">' +
         (a.archived ? 'Restore' : 'Archive') + '</button>' +
       '<button class="btn danger" onclick="submitDeleteAccount(\'' + a.id + '\', false)">Delete</button>' +
     '</div>');
-}
-
-function submitAdjust(id) {
-  var v = document.getElementById('acNewBalance').value;
-  if (v === '') { toast('Enter the balance you want', true); return; }
-  call('adjustAccountBalance', { month: MONTH, accountId: id, newBalance: parseFloat(v) || 0 },
-       'Balance adjusted');
 }
 
 function submitArchive(id) { call('archiveAccount', { month: MONTH, accountId: id }, 'Account updated'); }

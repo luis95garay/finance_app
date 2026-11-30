@@ -194,8 +194,8 @@ abre el formulario de movimientos.
 |---|---|
 | **Home** | Tarjeta **Pinned** con tus sobres favoritos y una tarjeta plegable con el resumen del mes (ingreso, asignado, gastado). |
 | **Plan** | Los sobres por grupo, con columnas *Assigned* (editable tocando el monto) y *Available*. Tocá el nombre del mes para cambiarlo. Íconos: mostrar categorías ocultas, agregar categoría y menú ⋮ (elegir mes, etc.). |
-| **Spending** | Movimientos del mes por fecha, con sección *Scheduled* para los programados (en el mes en curso, lo que viene hasta fin del mes siguiente, cada uno con **Post now** para registrarlo hoy). La lupa abre búsqueda y filtro por cuenta; ⋮ cambia de mes. |
-| **Accounts** | Cuentas agrupadas en Cash, Credit y Tracking, más el patrimonio. ⊕ agrega una cuenta; tocando una cuenta podés corregir su saldo (*Adjust balance*), archivarla o borrarla. |
+| **Spending** | Movimientos por fecha; los botones **1m / 3m / 6m / 12m** muestran el mes elegido o los últimos 3, 6 o 12 meses hasta él, con sección *Scheduled* para los programados (en el mes en curso, lo que viene hasta fin del mes siguiente, cada uno con **Post now** para registrarlo hoy). La lupa abre búsqueda y filtro por cuenta; ⋮ cambia de mes. |
+| **Accounts** | Cuentas agrupadas en Cash, Credit y Tracking, más el patrimonio. ⊕ agrega una cuenta; tocando una cuenta vas a *Spending* con sus movimientos ya filtrados; con ⋮ al lado podés archivarla o borrarla. |
 | **Reflect** | Desglose de gasto del mes; indicadores del mes (gastado, % de los sobres usados, ingreso recibido, deuda de tarjetas); *Where it went* con cada categoría: gastado de lo disponible, % y barra; *Average by category*: tus categorías ordenadas por gasto promedio mensual (de los últimos 3, 6 o 12 meses cerrados; el mes en curso no entra) con una mini-barra por mes, y tocando una ves su evolución mes a mes; ingreso vs. gasto de los últimos seis meses; efectivo y patrimonio. |
 
 **Sobres fijados (Pinned):** en Home tocá **Edit**, marcá los sobres que querés ver y
@@ -239,8 +239,7 @@ Las reglas que gobiernan todos los números, para que nada te sorprenda:
 
 - **El banner se toca para cuadrar.** Abre *Move money* con *Ready to Assign* de un lado y el
   monto ya cargado: elegí de qué sobre sacarlo (si asignaste de más) o a cuál mandarlo (si te
-  sobra) y listo. Esto es lo que usás, por ejemplo, después de corregir el saldo real de una
-  cuenta con *Adjust balance* y quedar en rojo.
+  sobra) y listo.
 
 - **Gastar con tarjeta de crédito mueve dinero dos veces.** Si gastás $20 de Transporte con
   la tarjeta X, se descuentan $20 de Transporte **y** se apartan $20 en la categoría de pago de

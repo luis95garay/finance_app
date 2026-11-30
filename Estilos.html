@@ -843,6 +843,9 @@ svg.i.fill { fill: currentColor; stroke: none; }
 }
 .search-bar select { max-width: 150px; }
 
+.spend-range { display: flex; align-items: center; gap: 12px; padding: 4px 16px 10px; }
+.spend-range .range-label { color: var(--ink-soft); font-size: 13px; font-weight: 600; }
+
 .sched-head {
   display: flex;
   align-items: center;
@@ -956,18 +959,25 @@ svg.i.fill { fill: currentColor; stroke: none; }
 .section-head h2 { margin: 0; font-size: 15px; font-weight: 700; }
 .section-head .num { color: var(--ink-soft); font-size: 15px; }
 
+.acct-row {
+  display: flex;
+  align-items: center;
+  padding-right: 8px;
+  border-bottom: 1px solid var(--rule-firm);
+}
+.acct-row:last-child { border-bottom: 0; }
+.acct-row > .icon-btn { flex: none; color: var(--ink-soft); }
 .acct {
   display: flex;
   align-items: center;
   gap: 18px;
-  width: 100%;
-  padding: 18px 22px 18px 26px;
-  border-bottom: 1px solid var(--rule-firm);
+  flex: 1;
+  min-width: 0;
+  padding: 18px 8px 18px 26px;
   text-align: left;
 }
-.acct:last-child { border-bottom: 0; }
 .acct:active { background: var(--raised); }
-.acct .label { flex: 1; }
+.acct .label { flex: 1; min-width: 0; }
 .acct-ico {
   flex: none;
   width: 42px; height: 42px;
@@ -984,7 +994,7 @@ svg.i.fill { fill: currentColor; stroke: none; }
 .acct .bal { font-size: 15px; font-weight: 700; color: var(--ink-faint); white-space: nowrap; }
 .acct .bal.neg { color: var(--neg); }
 .acct .bal.pos { color: var(--pos); }
-.acct.off { opacity: 0.5; }
+.acct-row.off { opacity: 0.5; }
 
 .networth {
   padding: 20px 16px;
