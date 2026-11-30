@@ -68,7 +68,9 @@ function onOpen() {
 
 function setup() {
   ensureSheets_();
-  SpreadsheetApp.getUi().alert('Sheets ready. Next: import your YNAB CSVs, or start adding accounts in the app.');
+  SpreadsheetApp.getUi().alert('Sheets ready. A new budget starts with example categories ' +
+    '(hide or delete the ones you don\'t need). Next: publish the web app and add your ' +
+    'accounts in it — or, if you come from YNAB, import your CSVs instead.');
 }
 
 // ---------------------------------------------------------------------------
@@ -99,6 +101,11 @@ function ensureSheets_() {
     var rows = Object.keys(DEFAULTS).map(function (k) { return [k, DEFAULTS[k]]; });
     sheet_('Config').getRange(2, 1, rows.length, 2).setValues(rows);
     _cache = {};
+    // An empty Config is a brand-new install, unless someone deleted the sheet by
+    // hand on a budget already in use — hence the extra check before seeding.
+    var inUse = readSheet_('Transactions').length > 0 ||
+                readSheet_('Categories').some(function (c) { return c.type === 'normal'; });
+    if (!inUse) seedDefaultCategories_();
   } else {
     // v3 made a computed snapshot depend on today's date, so any one v2 wrote for
     // a month that had not ended yet is wrong. stateUpTo_ ignores such a row while
@@ -129,6 +136,35 @@ function ensureSheets_() {
     appendRows_('Categories', [{ id: RTA, groupName: 'Inflow', name: 'Ready to Assign',
                                  type: 'rta', linkedAccountId: '', sortOrder: -1, hidden: false }]);
   }
+}
+
+/**
+ * Starter envelopes for someone with no YNAB history, so Plan isn't a blank page.
+ * YNAB's usual groups, in Spanish. Pure, for selfTest(). Card payment envelopes are
+ * not here: createAccount() makes one per credit card.
+ */
+function defaultCategories_() {
+  var groups = [
+    ['Gastos fijos', ['Arriendo / Hipoteca', 'Luz', 'Agua', 'Gas', 'Internet', 'Celular']],
+    ['Del día a día', ['Supermercado', 'Comer afuera', 'Transporte', 'Salud y farmacia']],
+    ['Gastos no mensuales', ['Mantenimiento del hogar', 'Mantenimiento del auto', 'Seguros',
+                             'Regalos', 'Ropa']],
+    ['Metas', ['Fondo de emergencia', 'Vacaciones']],
+    ['Gustos', ['Entretenimiento', 'Suscripciones', 'Gastos personales']]
+  ];
+  var out = [];
+  groups.forEach(function (g) {
+    g[1].forEach(function (name) { out.push({ groupName: g[0], name: name }); });
+  });
+  return out;
+}
+
+/** Writes defaultCategories_() as normal envelopes. A YNAB import replaces them. */
+function seedDefaultCategories_() {
+  appendRows_('Categories', defaultCategories_().map(function (c, i) {
+    return { id: uid_(), groupName: c.groupName, name: c.name, type: 'normal',
+             linkedAccountId: '', sortOrder: i + 1, hidden: false };
+  }));
 }
 
 function sheet_(name) {
@@ -1798,6 +1834,19 @@ function selfTest() {
   var real = [tx({ date: '2026-12-03', type: 'income', accountId: 'cash', categoryId: 'fun',
                    amount: 500, cleared: false, recurringId: 'r1' })];
   eq('a real future row is not doubled by its rule', upcomingItems_([rule], real, '2026-11-30').length, 1);
+
+  // 13. Starter envelopes for a new install: plain categories, no clashes, and none
+  //     in the card payment group, which only createAccount() may fill.
+  var seed = defaultCategories_(), seen = {}, dupes = 0, special = 0;
+  seed.forEach(function (c) {
+    var key = c.groupName + '|' + String(c.name).toLowerCase();
+    if (seen[key]) dupes++;
+    seen[key] = true;
+    if (c.groupName === CC_GROUP || c.groupName === 'Inflow' || !c.name) special++;
+  });
+  eq('there are starter categories', seed.length > 0 ? 1 : 0, 1);
+  eq('no starter category is repeated', dupes, 0);
+  eq('none sits in a built-in group', special, 0);
 
   var msg = out.join('\n') + '\n\n' + pass + ' passed, ' + fail + ' failed.';
   Logger.log(msg);

@@ -49,6 +49,10 @@ the top of `Codigo.gs`. Key design choices that aren't obvious from a quick read
   cached by `stateUpTo_()` / `invalidateSnapshotsFrom_()`. Don't remove the `locked` flag check when touching snapshot code;
   doing so would let the engine overwrite historically-accurate imported data with its own
   (necessarily imperfect) reconstruction.
+- **A new install is seeded with starter envelopes** (`defaultCategories_()`, YNAB-style groups
+  in Spanish) by `ensureSheets_()` — only when `Config` was empty *and* there are no `normal`
+  categories and no transactions, so a user who deletes `Config` by hand doesn't get them dumped
+  into a live budget. `runImport_()` replaces `Categories` wholesale, so an import wipes them.
 - **`RTA`** (the string constant, not a sheet) is a pseudo-category id representing "Ready to
   Assign" — money that hasn't been budgeted into a category yet.
 
