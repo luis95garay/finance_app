@@ -1133,15 +1133,19 @@ function saveRecurring(payload) {
   return withLock_(function () {
     var existing = payload.id ?
       readSheet_('Recurring').filter(function (r) { return r.id === payload.id; })[0] : null;
-    var splits = (payload.splits || []).map(function (s) {
-      return { categoryId: s.categoryId, amount: round2_(Math.abs(s.amount)) };
+    if (payload.id && !existing) throw new Error('Scheduled item not found.');
+    // Built exactly as the trigger will build it, so a rule that would fail to
+    // post (no amount, a line without a category, a tracking transfer with no
+    // category) is refused now instead of failing silently at 3 a.m.
+    var probe = buildTxnRows_(assign_({}, payload, { date: todayStr_(), txnId: 'probe' }));
+    var splits = probe.filter(function (t) { return !!t.categoryId; }).map(function (t) {
+      return { categoryId: t.categoryId, amount: round2_(Math.abs(t.amount)) };
     });
     var row = {
       id: payload.id || uid_(), type: payload.type,
       dayOfMonth: Math.min(31, Math.max(1, Number(payload.dayOfMonth) || 1)),
-      accountId: payload.accountId, toAccountId: payload.toAccountId || '',
-      totalAmount: payload.type === 'transfer' ? round2_(Math.abs(payload.amount)) :
-        splits.reduce(function (a, s) { return round2_(a + s.amount); }, 0),
+      accountId: payload.accountId, toAccountId: payload.type === 'transfer' ? payload.toAccountId : '',
+      totalAmount: probe.reduce(function (a, t) { return round2_(a + Math.abs(t.amount)); }, 0),
       memo: payload.memo || '', splitsJson: JSON.stringify(splits),
       active: payload.active === undefined ? true : !!payload.active,
       lastRunMonth: existing ? existing.lastRunMonth : ''

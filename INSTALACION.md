@@ -178,6 +178,11 @@ Si asignaste de más, el banner se pone rojo; tocalo para sacar la diferencia de
 Si un ingreso programado llega antes de su día, tocá **Post now** en la sección *Scheduled* de
 Spending: se registra con fecha de hoy y no se vuelve a postear cuando llegue el día.
 
+Tocando un programado que viene de una regla se abre **Edit schedule**: ahí ves cómo se reparte
+entre sobres y podés cambiarlo (subirle a uno, bajarle a otro, agregar o quitar líneas), además del
+día del mes, la cuenta y el memo. El cambio vale para esa ocurrencia y todas las siguientes.
+*Stop repeating* borra la regla (lo ya posteado queda).
+
 ---
 
 ## Usar la app

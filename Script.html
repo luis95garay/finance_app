@@ -592,6 +592,53 @@ function scheduledRow(t, i) {
       '<button class="btn small" onclick="' + post + '">Post now</button></div></div>';
 }
 
+/**
+ * A recurring rule's next occurrence, opened in the transaction editor so its
+ * split can be redistributed. Saving rewrites the rule, so the change applies
+ * to this occurrence and every later one; nothing posts until its day (or Post now).
+ */
+function openRuleEditor(ruleId) {
+  var r = (S.recurring || []).filter(function (x) { return x.id === ruleId; })[0];
+  if (!r) return;
+  var next = (S.upcoming || []).filter(function (x) { return x.virtual && x.ruleId === ruleId; })[0];
+  openTxn({
+    ruleId: r.id, nextDate: next ? next.date : '', type: r.type, accountId: r.accountId,
+    toAccountId: r.toAccountId || '', memo: r.memo || '',
+    amount: r.type === 'transfer' ? Math.abs(r.totalAmount).toFixed(2) : '',
+    splits: r.splits.length
+      ? r.splits.map(function (s) { return { categoryId: s.categoryId, amount: Math.abs(s.amount).toFixed(2) }; })
+      : [{ categoryId: '', amount: '' }],
+    repeat: true, repeatDay: r.dayOfMonth
+  });
+}
+
+function ruleFoot() {
+  var d = DRAFT;
+  var due = d.nextDate
+    ? 'Next due <b>' + d.nextDate.slice(5, 7) + '/' + d.nextDate.slice(8, 10) + '/' + d.nextDate.slice(0, 4) + '</b>. '
+    : '';
+  return '<p class="note-box">' + due + 'Changes apply to this and every following month.</p>' +
+    '<button class="btn danger" onclick="removeRule(\'' + d.ruleId + '\')">Stop repeating</button>' +
+    '<div class="sheet-foot"><button class="btn" onclick="submitRule()">Save schedule</button></div>';
+}
+
+function submitRule() {
+  readForm();
+  call('saveRecurring', {
+    id: DRAFT.ruleId, month: MONTH, type: DRAFT.type,
+    dayOfMonth: parseInt(DRAFT.repeatDay, 10) || 1,
+    accountId: DRAFT.accountId, toAccountId: DRAFT.toAccountId, memo: DRAFT.memo,
+    amount: parseFloat(DRAFT.amount) || 0, active: true,
+    splits: DRAFT.splits.map(function (s) {
+      return { categoryId: s.categoryId, amount: parseFloat(s.amount) || 0 };
+    })
+  }, 'Schedule updated');
+}
+
+function removeRule(ruleId) {
+  call('deleteRecurring', { id: ruleId, month: MONTH }, 'No longer repeating');
+}
+
 function txnRow(t) {
   var isIn = t.amount > 0.004 && t.type !== 'transfer';
   var who, tag, acct = '';
@@ -608,9 +655,10 @@ function txnRow(t) {
       : categoryName(t.splits.length ? t.splits[0].categoryId : '')) + '</span>';
     acct = accountName(t.accountId);
   }
-  // A rule's next occurrence has no row yet, so there is nothing to open.
-  return '<button class="txn' + (t.virtual ? ' virtual' : '') + '"' +
-    (t.virtual ? ' tabindex="-1"' : ' onclick="openTxnDetail(\'' + t.txnId + '\')"') + '>' +
+  // A rule's next occurrence has no row yet, so it opens the rule itself.
+  return '<button class="txn" onclick="' + (t.virtual
+      ? 'openRuleEditor(\'' + t.ruleId + '\')'
+      : 'openTxnDetail(\'' + t.txnId + '\')') + '">' +
     '<div class="txn-main">' + who +
       '<span class="amt num' + (isIn ? ' in' : '') + '">' +
         money(t.type === 'transfer' ? -Math.abs(t.amount) : t.amount, { plus: isIn }) +
@@ -949,7 +997,10 @@ var TXN_TYPES = {
   transfer: { label: 'Transfer', icon: 'swap' }
 };
 
-function txnTitle() { return DRAFT && DRAFT.txnId ? 'Edit transaction' : 'New transaction'; }
+function txnTitle() {
+  if (DRAFT && DRAFT.ruleId) return 'Edit schedule';
+  return DRAFT && DRAFT.txnId ? 'Edit transaction' : 'New transaction';
+}
 
 function openTxn(existing) {
   if (!S.accounts.filter(function (a) { return !a.archived; }).length) {
@@ -976,7 +1027,7 @@ function txnForm() {
     html += '<div class="rows">' +
       rowSelect('From', 'fAccount', 'swap', accountOptions(d.accountId), 'onTransferAccountChange()') +
       rowSelect('To', 'fToAccount', 'swap', accountOptions(d.toAccountId), 'onTransferAccountChange()') +
-      rowDate() + '</div>';
+      (d.ruleId ? rowDay() : rowDate()) + '</div>';
     if (transferNeedsCategory()) {
       html += '<div class="rows">' + catRow(0, 'Category', false) +
         '<small class="row-hint">Money moving into a tracking account counts as spent from this category.</small></div>';
@@ -984,13 +1035,15 @@ function txnForm() {
   } else {
     html += '<div class="rows">' + categoryRows() + '</div>' +
       '<div class="rows">' + rowSelect('Account', 'fAccount', 'card', accountOptions(d.accountId)) +
-      rowDate() + '</div>';
+      (d.ruleId ? rowDay() : rowDate()) + '</div>';
   }
 
   html += '<div class="rows"><div class="row-item">' + ICON.edit +
     '<span class="row-main"><span class="row-label">Memo</span>' +
     '<input class="row-control" id="fMemo" placeholder="Optional" value="' + esc(d.memo) + '">' +
     '</span></div></div>';
+
+  if (d.ruleId) return html + ruleFoot();
 
   html += '<div class="rows">' +
     '<label class="row-item row-check">' + ICON.calendar +
@@ -1060,6 +1113,14 @@ function transferNeedsCategory() {
 function onTransferAccountChange() {
   readForm();
   repaintTxn();
+}
+
+/** Schedule mode: the rule repeats on a day of the month, not on one date. */
+function rowDay() {
+  return '<div class="row-item">' + ICON.calendar +
+    '<span class="row-main"><span class="row-label">Day of the month</span>' +
+    '<input class="row-control num" type="number" min="1" max="31" id="fRepeatDay" value="' +
+    esc(DRAFT.repeatDay) + '"></span></div>';
 }
 
 function rowDate() {
