@@ -278,6 +278,13 @@ function renderTopbar() {
   el.className = 'topbar' + (TAB === 'home' ? ' home' : '');
   el.innerHTML = '<div class="topbar-title">' + title + '</div>' +
                  '<div class="topbar-actions">' + actions + '</div>';
+  syncTopbarStuck();
+}
+
+/** Frosts the sticky top bar only once the page has scrolled under it. */
+function syncTopbarStuck() {
+  var el = document.getElementById('topbar');
+  if (el) el.classList.toggle('stuck', window.scrollY > 2);
 }
 
 /**
@@ -1552,28 +1559,29 @@ function submitDeleteAccount(id, force) {
  * Switching a theme is one attribute on <html>; everything else is CSS. The
  * swatch hexes are duplicated from Estilos.html on purpose — a card has to
  * paint the palette it *would* switch to, which the live tokens cannot do.
+ * Order: --bg, --action, --pos, --neg.
  */
 var THEMES = [
   { id: 'midnight',  label: 'Medianoche', dark: true,  desc: 'Azul marino oscuro, el de siempre',
-    swatches: ['#05070D', '#111527', '#5558F0', '#8BC34A'] },
+    swatches: ['#05070D', '#5558F0', '#8BC34A', '#E5534B'] },
   { id: 'bosque',    label: 'Bosque',     dark: true,  desc: 'Oscuro cálido: verde profundo y oro',
-    swatches: ['#0B120E', '#14201A', '#C9A227', '#6FBF73'] },
+    swatches: ['#0B120E', '#C9A227', '#4FC79A', '#E07A6B'] },
   { id: 'oceano',    label: 'Océano',     dark: true,  desc: 'Azul petróleo profundo y turquesa',
-    swatches: ['#061317', '#0E2228', '#2BB3B1', '#7CCB6B'] },
+    swatches: ['#061317', '#2BB3B1', '#3FD0C0', '#FF7B6B'] },
   { id: 'grafito',   label: 'Grafito',    dark: true,  desc: 'Negro puro y grises, acento ámbar',
-    swatches: ['#000000', '#141414', '#F08A24', '#7FC15A'] },
+    swatches: ['#000000', '#F08A24', '#FFA347', '#F0457A'] },
   { id: 'ciruela',   label: 'Ciruela',    dark: true,  desc: 'Morado vino con acento rosa',
-    swatches: ['#120A14', '#1F1324', '#E0679A', '#8CC47A'] },
+    swatches: ['#120A14', '#E0679A', '#F49AC1', '#FF7A45'] },
   { id: 'papel',     label: 'Papel',      dark: false, desc: 'Claro y cálido: hueso, tinta e índigo',
-    swatches: ['#F7F4EE', '#FFFFFF', '#4B4AD6', '#3E7B3A'] },
+    swatches: ['#F7F4EE', '#4B4AD6', '#4544C8', '#C0453C'] },
   { id: 'terracota', label: 'Terracota',  dark: false, desc: 'Crema durazno y barro cocido',
-    swatches: ['#FBF3EC', '#FFFFFF', '#B5532F', '#4A7A2B'] },
+    swatches: ['#FBF3EC', '#B5532F', '#A84E2C', '#8A1E66'] },
   { id: 'niebla',    label: 'Niebla',     dark: false, desc: 'Gris azulado frío y azul acero',
-    swatches: ['#EEF2F6', '#FFFFFF', '#1F6F8B', '#2F7D4F'] },
+    swatches: ['#EEF2F6', '#1F6F8B', '#1F6F8B', '#C0392B'] },
   { id: 'lavanda',   label: 'Lavanda',    dark: false, desc: 'Lila suave y violeta ciruela',
-    swatches: ['#F5F2FA', '#FFFFFF', '#6C3FB0', '#3D7A45'] },
+    swatches: ['#F5F2FA', '#6C3FB0', '#6C3FB0', '#B8325A'] },
   { id: 'girasol',   label: 'Girasol',    dark: false, desc: 'Crema mantequilla y azul cobalto',
-    swatches: ['#FBF6E6', '#FFFFFF', '#2D4EA2', '#3E7B3A'] }
+    swatches: ['#FBF6E6', '#2D4EA2', '#2D4EA2', '#C0392B'] }
 ];
 
 var THEME_SAVE = null;
@@ -1670,6 +1678,7 @@ document.addEventListener('DOMContentLoaded', function () {
   document.getElementById('modalClose').addEventListener('click', closeModal);
   document.getElementById('modalBack').addEventListener('click', popSheet);
   document.getElementById('scrim').addEventListener('click', closeModal);
+  window.addEventListener('scroll', syncTopbarStuck, { passive: true });
   document.addEventListener('keydown', function (e) {
     if (e.key !== 'Escape') return;
     if (SHEET_STACK.length) popSheet(); else closeModal();
