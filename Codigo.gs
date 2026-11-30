@@ -30,7 +30,12 @@ var SCHEMA = {
 
 var RTA = 'RTA';                       // pseudo-category id for Ready to Assign
 var CC_GROUP = 'Credit Card Payments';
-var DEFAULTS = { currency: '$', locale: 'en-US', schemaVersion: '2' };
+// Bumping schemaVersion triggers the one-time migration in ensureSheets_().
+var DEFAULTS = { currency: '$', locale: 'en-US', schemaVersion: '4', theme: 'midnight' };
+
+// Palettes the web app ships; see Estilos.html. An unknown value falls back to midnight.
+var THEMES = ['midnight', 'bosque', 'oceano', 'grafito', 'ciruela',
+              'papel', 'terracota', 'niebla', 'lavanda', 'girasol'];
 
 // ---------------------------------------------------------------------------
 // Web app entry points
@@ -64,7 +69,9 @@ function onOpen() {
 
 function setup() {
   ensureSheets_();
-  SpreadsheetApp.getUi().alert('Sheets ready. Next: import your YNAB CSVs, or start adding accounts in the app.');
+  SpreadsheetApp.getUi().alert('Sheets ready. A new budget starts with example categories ' +
+    '(hide or delete the ones you don\'t need). Next: publish the web app and add your ' +
+    'accounts in it — or, if you come from YNAB, import your CSVs instead.');
 }
 
 // ---------------------------------------------------------------------------
@@ -95,12 +102,70 @@ function ensureSheets_() {
     var rows = Object.keys(DEFAULTS).map(function (k) { return [k, DEFAULTS[k]]; });
     sheet_('Config').getRange(2, 1, rows.length, 2).setValues(rows);
     _cache = {};
+    // An empty Config is a brand-new install, unless someone deleted the sheet by
+    // hand on a budget already in use — hence the extra check before seeding.
+    var inUse = readSheet_('Transactions').length > 0 ||
+                readSheet_('Categories').some(function (c) { return c.type === 'normal'; });
+    if (!inUse) seedDefaultCategories_();
+  } else {
+    // v3 made a computed snapshot depend on today's date, so any one v2 wrote for
+    // a month that had not ended yet is wrong. stateUpTo_ ignores such a row while
+    // its month is still current, but once the month ends the row looks legitimate
+    // again and would be trusted forever — so drop the computed ones once. They
+    // rebuild on the next load; imported `locked` rows are fact and stay.
+    //
+    // v4 stopped the importer locking the month still running at import. Before
+    // that, its closing carryover was a photo of the import day: paycheck in, almost
+    // nothing spent. Every later expense then vanished on the way into the next
+    // month, which read as all the envelopes refilling on the 1st. A YNAB Plan export
+    // always ends at the month it was taken in, so the newest locked month is exactly
+    // that photo; closed months before it stay locked.
+    var ver = cfg.filter(function (r) { return r.key === 'schemaVersion'; })[0];
+    if (!ver || String(ver.value) !== DEFAULTS.schemaVersion) {
+      var newestLocked = readSheet_('Snapshots')
+        .filter(function (s) { return isTrue_(s.locked); })
+        .map(function (s) { return String(s.month); })
+        .sort().pop();
+      deleteWhere_('Snapshots', function (s) {
+        return !isTrue_(s.locked) || String(s.month) === newestLocked;
+      });
+      setConfig_('schemaVersion', DEFAULTS.schemaVersion);
+    }
   }
   var hasRta = readSheet_('Categories').some(function (c) { return c.id === RTA; });
   if (!hasRta) {
     appendRows_('Categories', [{ id: RTA, groupName: 'Inflow', name: 'Ready to Assign',
                                  type: 'rta', linkedAccountId: '', sortOrder: -1, hidden: false }]);
   }
+}
+
+/**
+ * Starter envelopes for someone with no YNAB history, so Plan isn't a blank page.
+ * YNAB's usual groups, in Spanish. Pure, for selfTest(). Card payment envelopes are
+ * not here: createAccount() makes one per credit card.
+ */
+function defaultCategories_() {
+  var groups = [
+    ['Gastos fijos', ['Arriendo / Hipoteca', 'Luz', 'Agua', 'Gas', 'Internet', 'Celular']],
+    ['Del día a día', ['Supermercado', 'Comer afuera', 'Transporte', 'Salud y farmacia']],
+    ['Gastos no mensuales', ['Mantenimiento del hogar', 'Mantenimiento del auto', 'Seguros',
+                             'Regalos', 'Ropa']],
+    ['Metas', ['Fondo de emergencia', 'Vacaciones']],
+    ['Gustos', ['Entretenimiento', 'Suscripciones', 'Gastos personales']]
+  ];
+  var out = [];
+  groups.forEach(function (g) {
+    g[1].forEach(function (name) { out.push({ groupName: g[0], name: name }); });
+  });
+  return out;
+}
+
+/** Writes defaultCategories_() as normal envelopes. A YNAB import replaces them. */
+function seedDefaultCategories_() {
+  appendRows_('Categories', defaultCategories_().map(function (c, i) {
+    return { id: uid_(), groupName: c.groupName, name: c.name, type: 'normal',
+             linkedAccountId: '', sortOrder: i + 1, hidden: false };
+  }));
 }
 
 function sheet_(name) {
@@ -189,6 +254,9 @@ function addMonths_(month, n) {
   return y + '-' + ('0' + (mth + 1)).slice(-2);
 }
 
+/** True once `month` has fully elapsed, so nothing can still land in it by date. */
+function isClosedMonth_(month, today) { return month < String(today).slice(0, 7); }
+
 function daysInMonth_(month) {
   return new Date(+month.slice(0, 4), +month.slice(5, 7), 0).getDate();
 }
@@ -244,11 +312,14 @@ function computeBalances_(accounts, txns, today) {
  *  - negative available in a cash category does not roll; it comes out of next
  *    month's Ready to Assign. Negative in a payment envelope does roll — that
  *    is real uncovered debt.
+ *  - rows dated after `today` are ignored: money that has not arrived cannot
+ *    fund an envelope. Without `today`, every row in the month counts — that is
+ *    how the YNAB import reconstructs history, which is fact, not a forecast.
  *
  * @param prev {carry: {catId: number}, rtaCarry: number}
  * @return {rows, carry, rtaCarry, readyToAssign, income, assignedTotal}
  */
-function computeMonth_(month, prev, categories, budgets, txns, accounts) {
+function computeMonth_(month, prev, categories, budgets, txns, accounts, today) {
   var isCredit = {}, isTracking = {};
   accounts.forEach(function (a) {
     if (a.type === 'credit') isCredit[a.id] = true;
@@ -272,6 +343,10 @@ function computeMonth_(month, prev, categories, budgets, txns, accounts) {
 
   txns.forEach(function (t) {
     if (t.month !== month) return;
+    // Same horizon computeBalances_ uses, so a scheduled paycheck shows up as
+    // `upcoming` on the account and as nothing at all in the budget until its
+    // day comes round. One guard covers every budget effect below.
+    if (today && String(t.date) > today) return;
     var amt = Number(t.amount) || 0;
     var onCard = !!isCredit[t.accountId];
 
@@ -383,12 +458,13 @@ function computeMonth_(month, prev, categories, budgets, txns, accounts) {
 function snapshotFor_(month) {
   var rows = readSheet_('Snapshots').filter(function (s) { return String(s.month) === month; });
   if (!rows.length) return null;
-  var carry = {}, rtaCarry = 0;
+  var carry = {}, rtaCarry = 0, locked = false;
   rows.forEach(function (s) {
+    if (isTrue_(s.locked)) locked = true;
     if (s.categoryId === '__RTA__') rtaCarry = Number(s.carryover) || 0;
     else carry[s.categoryId] = Number(s.carryover) || 0;
   });
-  return { carry: carry, rtaCarry: rtaCarry };
+  return { carry: carry, rtaCarry: rtaCarry, locked: locked };
 }
 
 function writeSnapshot_(month, state) {
@@ -412,25 +488,46 @@ function invalidateSnapshotsFrom_(month) {
  * Returns the carryover state entering `month`, computing and storing whatever
  * snapshots are missing. In normal use that is one or two months of work,
  * because everything up to the import cutoff is locked.
+ *
+ * A computed snapshot is only cached — and only trusted — for a month that has
+ * already ended. Now that computeMonth_() ignores rows whose day has not come,
+ * the closing carryover of the current month keeps changing as the days pass,
+ * and nothing would invalidate a cached copy. Imported `locked` rows are exempt:
+ * those are fact in any month.
+ *
+ * Skipping an untrusted row, not just declining to write one, is what keeps the
+ * current month honest if an older version already cached it. It does not heal
+ * such a row, though — once its month ends it looks legitimate again — which is
+ * why ensureSheets_() clears the computed ones once on the v3 migration.
  */
 function stateUpTo_(month) {
-  var snap = snapshotFor_(addMonths_(month, -1));
+  var nowMonth = todayStr_().slice(0, 7);
+  function trusted(m) {
+    var s = snapshotFor_(m);
+    return (s && (s.locked || m < nowMonth)) ? s : null;
+  }
+
+  var snap = trusted(addMonths_(month, -1));
   if (snap) return snap;
 
   var all = readSheet_('Snapshots');
-  var known = all.map(function (s) { return String(s.month); })
+  var known = all.filter(function (s) {
+                   return isTrue_(s.locked) || String(s.month) < nowMonth;
+                 })
+                 .map(function (s) { return String(s.month); })
                  .filter(function (m) { return m < month; })
                  .sort();
   var start = known.length ? addMonths_(known[known.length - 1], 1) : earliestMonth_();
-  if (start >= month) return snapshotFor_(addMonths_(month, -1)) || { carry: {}, rtaCarry: 0 };
+  if (start >= month) return trusted(addMonths_(month, -1)) || { carry: {}, rtaCarry: 0 };
 
   var cats = readSheet_('Categories'), accounts = readSheet_('Accounts'),
       budgets = readSheet_('Budgets'), txns = readSheet_('Transactions');
-  var prev = snapshotFor_(addMonths_(start, -1)) || { carry: {}, rtaCarry: 0 };
+  var prev = trusted(addMonths_(start, -1)) || { carry: {}, rtaCarry: 0 };
 
+  var today = todayStr_();
   for (var m = start; m < month; m = addMonths_(m, 1)) {
-    var st = computeMonth_(m, prev, cats, budgets, txns, accounts);
-    writeSnapshot_(m, st);
+    var st = computeMonth_(m, prev, cats, budgets, txns, accounts, today);
+    if (m < nowMonth) writeSnapshot_(m, st);
     prev = { carry: st.carry, rtaCarry: st.rtaCarry };
   }
   return prev;
@@ -462,7 +559,7 @@ function getState(month) {
       txns = readSheet_('Transactions');
 
   var prev = stateUpTo_(month);
-  var mstate = computeMonth_(month, prev, cats, budgets, txns, accounts);
+  var mstate = computeMonth_(month, prev, cats, budgets, txns, accounts, todayStr_());
   var balances = computeBalances_(accounts, txns, todayStr_());
 
   var byCat = {};
@@ -499,7 +596,8 @@ function getState(month) {
                toAccountId: r.toAccountId, totalAmount: Number(r.totalAmount), memo: r.memo,
                splits: r.splitsJson ? JSON.parse(r.splitsJson) : [],
                active: isTrue_(r.active), lastRunMonth: String(r.lastRunMonth || '') };
-    })
+    }),
+    upcoming: upcomingItems_(readSheet_('Recurring'), txns, todayStr_())
   };
 }
 
@@ -508,6 +606,14 @@ function paymentEnvOf_(cats, accountId) {
     if (cats[i].type === 'cc_payment' && cats[i].linkedAccountId === accountId) return cats[i].id;
   }
   return '';
+}
+
+/** Writes one Config key. setPinnedCategories/setTheme inline the same pattern. */
+function setConfig_(key, value) {
+  var row = readSheet_('Config').filter(function (r) { return r.key === key; })[0];
+  if (row) sheet_('Config').getRange(row._row, 2).setValue(value);
+  else appendRows_('Config', [{ key: key, value: value }]);
+  delete _cache.Config;
 }
 
 function configMap_() {
@@ -558,15 +664,70 @@ function getTransactions(opts) {
   return { total: grouped.length, items: grouped.slice(offset, offset + limit) };
 }
 
+/**
+ * Spending across the last N months, ending at payload.month (inclusive). Read-only,
+ * so no lock. getState only carries one month's transactions; this backs the
+ * 3m / 6m / 12m view of the Spending tab.
+ */
+function getSpendingRange(payload) {
+  ensureSheets_();
+  payload = payload || {};
+  var month = payload.month || todayStr_().slice(0, 7);
+  var n = [1, 3, 6, 12].indexOf(Number(payload.months)) >= 0 ? Number(payload.months) : 1;
+  var from = addMonths_(month, -(n - 1));
+  var rows = readSheet_('Transactions').filter(function (t) {
+    return t.month >= from && t.month <= month;
+  });
+  return { month: month, months: n, transactions: groupTxns_(rows) };
+}
+
+/**
+ * What went out of each category in a month, and what came in as income — counted
+ * row by row, not from activity. Activity is net: a paycheck split straight into
+ * Groceries (+100) followed by a $50 shop leaves activity at +50, which would read
+ * as nothing spent. Same horizon and off-budget rules as computeMonth_(). Pure.
+ *
+ * @return {spent: {categoryId: positive amount}, income: number}
+ */
+function monthFlows_(month, txns, accounts, today) {
+  var isTracking = {};
+  accounts.forEach(function (a) { if (a.type === 'tracking') isTracking[a.id] = true; });
+  var spent = {}, income = 0;
+  function out(catId, amt) {
+    if (amt < 0) spent[catId] = round2_((spent[catId] || 0) - amt);
+  }
+  txns.forEach(function (t) {
+    if (t.month !== month || !t.categoryId) return;
+    if (today && String(t.date) > today) return;
+    var amt = Number(t.amount) || 0;
+    if (t.type === 'transfer') {
+      // Only a transfer carrying a category (buying into a tracking account) is
+      // spending; its on-budget side says which way the money went.
+      if (t.categoryId === RTA) return;
+      var fromIsBudget = !isTracking[t.accountId];
+      out(t.categoryId, fromIsBudget ? amt : -amt);
+      return;
+    }
+    if (isTracking[t.accountId]) return;
+    if (t.type === 'income' && amt > 0) income = round2_(income + amt);
+    if (t.categoryId !== RTA) out(t.categoryId, amt);
+  });
+  return { spent: spent, income: income };
+}
+
 function getReflect(month) {
   ensureSheets_();
   month = month || todayStr_().slice(0, 7);
   var st = getState(month);
 
+  var txns = readSheet_('Transactions'), accounts = readSheet_('Accounts');
+  var today = todayStr_();
+  var flows = monthFlows_(month, txns, accounts, today);
+
   var spent = 0, budgeted = 0, byCategory = [];
   st.categories.forEach(function (c) {
     if (c.type !== 'normal') return;
-    var out = c.activity < 0 ? -c.activity : 0;
+    var out = flows.spent[c.id] || 0;
     var pool = round2_(c.available + out);          // what was available to spend
     if (out > 0 || c.assigned !== 0 || c.available !== 0) {
       byCategory.push({ id: c.id, name: c.name, group: c.groupName, spent: out,
@@ -588,25 +749,37 @@ function getReflect(month) {
     else assets = round2_(assets + a.balance);
   });
 
-  var txns = readSheet_('Transactions');
-  var trend = [];
-  for (var i = 5; i >= 0; i--) {
-    var mm = addMonths_(month, -i), s = 0, inc = 0;
-    txns.forEach(function (t) {
-      if (t.month !== mm || !t.categoryId || t.type === 'transfer') return;
-      var amt = Number(t.amount) || 0;
-      if (t.categoryId === RTA) inc = round2_(inc + amt);
-      else if (amt < 0) s = round2_(s - amt);
-    });
-    trend.push({ month: mm, spent: s, income: inc });
+  // Twelve months of the same flows as the cards above, so the chart, the month
+  // figures and the per-category averages all agree. The client slices 3/6/12 out
+  // of this without another round trip.
+  var months = [], flowsBy = [];
+  for (var i = 11; i >= 0; i--) {
+    var mm = addMonths_(month, -i);
+    months.push(mm);
+    flowsBy.push(i === 0 ? flows : monthFlows_(mm, txns, accounts, today));
   }
+  var trend = months.slice(-6).map(function (mm, k) {
+    var f = flowsBy[6 + k];
+    var s = Object.keys(f.spent).reduce(function (sum, key) { return round2_(sum + f.spent[key]); }, 0);
+    return { month: mm, spent: s, income: f.income };
+  });
+  var catRows = [];
+  st.categories.forEach(function (c) {
+    if (c.type !== 'normal') return;
+    var series = flowsBy.map(function (f) { return f.spent[c.id] || 0; });
+    if (series.some(function (v) { return v > 0; })) {
+      catRows.push({ id: c.id, name: c.name, group: c.groupName, spent: series });
+    }
+  });
 
   return {
     month: month, spent: spent, budgeted: budgeted,
     pct: budgeted > 0 ? Math.round(spent / budgeted * 100) : 0,
     income: st.monthIncome, readyToAssign: st.readyToAssign,
     debt: debt, assets: assets, netWorth: st.netWorth,
-    byCategory: byCategory.slice(0, 40), top: byCategory.slice(0, 5), trend: trend
+    byCategory: byCategory.slice(0, 40), top: byCategory.slice(0, 5), trend: trend,
+    categoryTrend: { months: months, currentMonth: today.slice(0, 7),
+                     firstMonth: earliestMonth_(), rows: catRows }
   };
 }
 
@@ -765,6 +938,19 @@ function setPinnedCategories(payload) {
   });
 }
 
+/** Stores the chosen palette in Config so it follows the user to another device. */
+function setTheme(payload) {
+  return withLock_(function () {
+    var theme = String(payload.theme || '');
+    if (THEMES.indexOf(theme) < 0) throw new Error('Unknown theme: ' + theme);
+    var row = readSheet_('Config').filter(function (r) { return r.key === 'theme'; })[0];
+    if (row) sheet_('Config').getRange(row._row, 2).setValue(theme);
+    else appendRows_('Config', [{ key: 'theme', value: theme }]);
+    delete _cache.Config;
+    return getState(payload.month);
+  });
+}
+
 function deleteCategory(payload) {
   return withLock_(function () {
     var c = readSheet_('Categories').filter(function (x) { return x.id === payload.categoryId; })[0];
@@ -810,31 +996,23 @@ function assignedFor_(month, categoryId) {
   return b ? Number(b.assigned) || 0 : 0;
 }
 
-/** Move budget between envelopes — the day-to-day "I overspent on fun" fix. */
+/** Move budget between envelopes — the day-to-day "I overspent on fun" fix.
+ *  Either side may be RTA. Ready to Assign owns no Budgets row: it is whatever is
+ *  left after assignments, so moving money to or from it is nothing more than the
+ *  other side's assignment going down or up. */
 function moveBudget(payload) {
   return withLock_(function () {
     var amt = round2_(payload.amount);
     if (amt <= 0) throw new Error('Enter an amount greater than zero.');
     if (payload.fromCategoryId === payload.toCategoryId) throw new Error('Pick two different categories.');
-    setAssigned_(payload.month, payload.fromCategoryId,
-                 round2_(assignedFor_(payload.month, payload.fromCategoryId) - amt));
-    setAssigned_(payload.month, payload.toCategoryId,
-                 round2_(assignedFor_(payload.month, payload.toCategoryId) + amt));
-    invalidateSnapshotsFrom_(payload.month);
-    return getState(payload.month);
-  });
-}
-
-/** Applies a recurring income template's split plan as this month's assignments. */
-function applyIncomePlan(payload) {
-  return withLock_(function () {
-    var rec = readSheet_('Recurring').filter(function (r) { return r.id === payload.recurringId; })[0];
-    if (!rec) throw new Error('Income plan not found.');
-    JSON.parse(rec.splitsJson || '[]').forEach(function (s) {
-      if (!s.categoryId || s.categoryId === RTA) return;
-      var base = payload.replace ? 0 : assignedFor_(payload.month, s.categoryId);
-      setAssigned_(payload.month, s.categoryId, round2_(base + Math.abs(s.amount)));
-    });
+    if (payload.fromCategoryId !== RTA) {
+      setAssigned_(payload.month, payload.fromCategoryId,
+                   round2_(assignedFor_(payload.month, payload.fromCategoryId) - amt));
+    }
+    if (payload.toCategoryId !== RTA) {
+      setAssigned_(payload.month, payload.toCategoryId,
+                   round2_(assignedFor_(payload.month, payload.toCategoryId) + amt));
+    }
     invalidateSnapshotsFrom_(payload.month);
     return getState(payload.month);
   });
@@ -888,8 +1066,22 @@ function buildTxnRows_(payload) {
     if (!amt) throw new Error('Enter an amount.');
     if (!payload.accountId || !payload.toAccountId) throw new Error('Pick both accounts.');
     if (payload.accountId === payload.toAccountId) throw new Error('Pick two different accounts.');
+
+    // Money moving into a tracking account (investments/assets) leaves the
+    // budget for good, so it must be charged to a category like any other
+    // spend — unless it's already coming from another tracking account.
+    var acctType = {};
+    readSheet_('Accounts').forEach(function (a) { acctType[a.id] = a.type; });
+    var intoTracking = acctType[payload.toAccountId] === 'tracking' &&
+                        acctType[payload.accountId] !== 'tracking';
+    var transferCategoryId = (payload.splits && payload.splits[0] && payload.splits[0].categoryId) || '';
+    if (intoTracking && !transferCategoryId) {
+      throw new Error('Pick a category for this transfer — it counts as spent.');
+    }
+
     return [assign_({}, base, { line: 1, accountId: payload.accountId,
-                                toAccountId: payload.toAccountId, categoryId: '', amount: -amt })];
+                                toAccountId: payload.toAccountId,
+                                categoryId: intoTracking ? transferCategoryId : '', amount: -amt })];
   }
 
   var splits = (payload.splits || []).filter(function (s) { return round2_(s.amount) !== 0; });
@@ -936,12 +1128,15 @@ function setCleared(payload) {
 
 function saveRecurringFrom_(payload) {
   var day = Number(payload.repeat.dayOfMonth) || Number(String(payload.date).slice(8, 10));
-  var splits = payload.type === 'transfer' ? [] :
+  var total = payload.type === 'transfer' ? round2_(Math.abs(payload.amount)) :
+    (payload.splits || []).reduce(function (a, s) { return round2_(a + Math.abs(s.amount)); }, 0);
+  var transferCategoryId = payload.type === 'transfer' && payload.splits && payload.splits[0] ?
+    payload.splits[0].categoryId : '';
+  var splits = payload.type === 'transfer' ?
+    (transferCategoryId ? [{ categoryId: transferCategoryId, amount: total }] : []) :
     (payload.splits || []).map(function (s) {
       return { categoryId: s.categoryId, amount: round2_(Math.abs(s.amount)) };
     });
-  var total = payload.type === 'transfer' ? round2_(Math.abs(payload.amount)) :
-    splits.reduce(function (a, s) { return round2_(a + s.amount); }, 0);
 
   appendRows_('Recurring', [{
     id: uid_(), type: payload.type, dayOfMonth: Math.min(31, Math.max(1, day)),
@@ -955,15 +1150,19 @@ function saveRecurring(payload) {
   return withLock_(function () {
     var existing = payload.id ?
       readSheet_('Recurring').filter(function (r) { return r.id === payload.id; })[0] : null;
-    var splits = (payload.splits || []).map(function (s) {
-      return { categoryId: s.categoryId, amount: round2_(Math.abs(s.amount)) };
+    if (payload.id && !existing) throw new Error('Scheduled item not found.');
+    // Built exactly as the trigger will build it, so a rule that would fail to
+    // post (no amount, a line without a category, a tracking transfer with no
+    // category) is refused now instead of failing silently at 3 a.m.
+    var probe = buildTxnRows_(assign_({}, payload, { date: todayStr_(), txnId: 'probe' }));
+    var splits = probe.filter(function (t) { return !!t.categoryId; }).map(function (t) {
+      return { categoryId: t.categoryId, amount: round2_(Math.abs(t.amount)) };
     });
     var row = {
       id: payload.id || uid_(), type: payload.type,
       dayOfMonth: Math.min(31, Math.max(1, Number(payload.dayOfMonth) || 1)),
-      accountId: payload.accountId, toAccountId: payload.toAccountId || '',
-      totalAmount: payload.type === 'transfer' ? round2_(Math.abs(payload.amount)) :
-        splits.reduce(function (a, s) { return round2_(a + s.amount); }, 0),
+      accountId: payload.accountId, toAccountId: payload.type === 'transfer' ? payload.toAccountId : '',
+      totalAmount: probe.reduce(function (a, t) { return round2_(a + Math.abs(t.amount)); }, 0),
       memo: payload.memo || '', splitsJson: JSON.stringify(splits),
       active: payload.active === undefined ? true : !!payload.active,
       lastRunMonth: existing ? existing.lastRunMonth : ''
@@ -982,6 +1181,105 @@ function saveRecurring(payload) {
 function deleteRecurring(payload) {
   return withLock_(function () {
     deleteWhere_('Recurring', function (r) { return r.id === payload.id; });
+    return getState(payload.month);
+  });
+}
+
+/**
+ * The next month/date a rule will post on. A rule whose `lastRunMonth` already
+ * covers the current month (it ran, or was posted early) is next due the month
+ * after that. Day 31 clamps to the month's last day, as in runScheduledTransactions.
+ */
+function nextOccurrence_(rule, today) {
+  var cur = monthOf_(today);
+  var last = String(rule.lastRunMonth || '');
+  var month = last >= cur ? addMonths_(last, 1) : cur;
+  var day = Math.min(Number(rule.dayOfMonth) || 1, daysInMonth_(month));
+  return { month: month, date: month + '-' + ('0' + day).slice(-2) };
+}
+
+/** Last month whose scheduled items "Post now" can pull forward: the next one. */
+function upcomingHorizon_(today) { return addMonths_(monthOf_(today), 1); }
+
+/**
+ * What is coming between tomorrow and the end of next month: real future-dated
+ * rows (an imported paycheck, a transaction saved with a future date) plus the
+ * next not-yet-posted occurrence of each active rule. Pure, for selfTest().
+ * A rule whose next occurrence already exists as a real row has its
+ * `lastRunMonth` at that month, so its virtual occurrence lands past the
+ * horizon — never listed twice.
+ */
+function upcomingItems_(rules, txns, today) {
+  var horizon = upcomingHorizon_(today);
+  var real = groupTxns_(txns.filter(function (t) {
+    var d = String(t.date).slice(0, 10);
+    return !isTrue_(t.cleared) && d > today && monthOf_(d) <= horizon;
+  }));
+  var virtual = [];
+  rules.forEach(function (r) {
+    if (!isTrue_(r.active)) return;
+    var occ = nextOccurrence_(r, today);
+    if (occ.month > horizon) return;
+    var total = round2_(Number(r.totalAmount));
+    var sign = r.type === 'income' ? 1 : -1;
+    var splits = r.splitsJson ? JSON.parse(r.splitsJson) : [];
+    virtual.push({ ruleId: r.id, virtual: true, txnId: '', date: occ.date, type: r.type,
+                   accountId: r.accountId, toAccountId: r.toAccountId || '', memo: r.memo,
+                   cleared: false, recurringId: r.id, amount: round2_(sign * total),
+                   splits: splits.map(function (s) {
+                     return { categoryId: s.categoryId, amount: round2_(sign * Math.abs(s.amount)) };
+                   }) });
+  });
+  return real.concat(virtual).sort(function (a, b) {
+    return a.date < b.date ? -1 : a.date > b.date ? 1 : 0;
+  });
+}
+
+/**
+ * "Post now": the money of a rule's next occurrence arrived early. Records it
+ * dated today and moves `lastRunMonth` to the occurrence it consumed, so the
+ * nightly trigger skips it when its day comes (its `>=` check).
+ */
+function postRecurringNow(payload) {
+  return withLock_(function () {
+    var today = todayStr_();
+    var r = readSheet_('Recurring').filter(function (x) { return x.id === payload.ruleId; })[0];
+    if (!r) throw new Error('Scheduled item not found.');
+    if (!isTrue_(r.active)) throw new Error('This schedule is paused.');
+    var occ = nextOccurrence_(r, today);
+    if (occ.month > upcomingHorizon_(today)) throw new Error('Nothing due to post yet.');
+
+    // Same shape as runScheduledTransactions, and likewise no setAssigned_.
+    writeTxnRows_(buildTxnRows_({
+      type: r.type, date: today, accountId: r.accountId, toAccountId: r.toAccountId,
+      amount: Number(r.totalAmount), memo: r.memo, splits: JSON.parse(r.splitsJson || '[]'),
+      recurringId: r.id, cleared: true
+    }));
+    sheet_('Recurring').getRange(r._row, SCHEMA.Recurring.indexOf('lastRunMonth') + 1)
+                       .setValue(occ.month);
+    delete _cache.Recurring;
+    invalidateSnapshotsFrom_(monthOf_(today));
+    return getState(payload.month);
+  });
+}
+
+/** "Post now" for a real future-dated row: re-dates it to today and clears it. */
+function postTransactionNow(payload) {
+  return withLock_(function () {
+    var today = todayStr_();
+    var rows = readSheet_('Transactions').filter(function (t) { return t.txnId === payload.txnId; });
+    if (!rows.length) throw new Error('Transaction not found.');
+    var months = [monthOf_(today)];
+    // Rewritten rather than edited in place so writeTxnRows_ keeps the sheet in date order.
+    var moved = rows.map(function (t) {
+      months.push(String(t.month));
+      var o = {};
+      SCHEMA.Transactions.forEach(function (c) { o[c] = t[c]; });
+      return assign_(o, { date: today, month: monthOf_(today), cleared: true });
+    });
+    deleteWhere_('Transactions', function (t) { return t.txnId === payload.txnId; });
+    writeTxnRows_(moved);
+    invalidateSnapshotsFrom_(months.sort()[0]);
     return getState(payload.month);
   });
 }
@@ -1026,13 +1324,10 @@ function runScheduledTransactions() {
         recurringId: r.id, cleared: false
       }));
 
-      if (r.type === 'income') {
-        splits.forEach(function (s) {
-          if (!s.categoryId || s.categoryId === RTA) return;
-          setAssigned_(month, s.categoryId,
-                       round2_(assignedFor_(month, s.categoryId) + Math.abs(s.amount)));
-        });
-      }
+      // Deliberately no setAssigned_ here. The rows just written carry a real
+      // categoryId with a positive sign, so the money already lands in each
+      // envelope as activity; assigning it on top would fund a $500 paycheck
+      // twice, since available = carryover + assigned + activity.
       sheet_('Recurring').getRange(r._row, SCHEMA.Recurring.indexOf('lastRunMonth') + 1)
                          .setValue(month);
       delete _cache.Recurring;
@@ -1305,9 +1600,8 @@ function runImport_(register, planRows, accountMap) {
   var dateCheckRate = dateCheckTotal ? dateCheckBad / dateCheckTotal : 0;
 
   // --- budgets, and the closing snapshot as imported fact ------------------
-  // YNAB's own Available column is locked in as the opening carryover, so the
-  // app's state matches the export exactly on day one and our engine only ever
-  // computes forward from there.
+  // YNAB's own Available column is locked in as the closing carryover of every
+  // month already over, and our engine only ever computes forward from there.
   var budgets = [], available = {}, months = {};
   planRows.forEach(function (r) {
     var cid = catIdByFull[String(r['Category Group/Category']).trim()];
@@ -1320,27 +1614,34 @@ function runImport_(register, planRows, accountMap) {
   });
   replaceAll_('Budgets', budgets);
 
-  // Every historical month gets a locked carryover taken straight from YNAB's
-  // Available column, so the app opens showing exactly what YNAB showed and the
-  // engine only ever computes forward from the last imported month. Ready to
-  // Assign is not in the export, so that one number we do compute — feeding
+  // Every closed month gets a locked carryover taken straight from YNAB's Available
+  // column. The month still running is deliberately left out: its Available is only
+  // true on the import day, and locking it would freeze that photo as the month's
+  // close, dropping everything spent afterwards from the next month's carryover. The
+  // engine computes that month instead, which on import day gives the same number.
+  // Ready to Assign is not in the export, so that one number we do compute — feeding
   // YNAB's carryover back in each month keeps the two from drifting apart.
   var monthList = Object.keys(months).sort();
-  var lastMonth = monthList[monthList.length - 1];
+  var lastLocked = '';
   var snaps = [], prevState = { carry: {}, rtaCarry: 0 }, lastReadyToAssign = 0;
   var allCats = readSheet_('Categories'), allAccts = readSheet_('Accounts'),
       allTxns = readSheet_('Transactions');
 
   monthList.forEach(function (mth) {
+    // No `today` on purpose: an imported month is history, and YNAB's Plan export
+    // counts a future-dated paycheck in the month it belongs to. Passing today
+    // here would silently stop the reconstruction matching the export.
     var st = computeMonth_(mth, prevState, allCats, budgets, allTxns, allAccts);
+    var closed = isClosedMonth_(mth, todayStr_());
+    if (closed) lastLocked = mth;
     var carry = {};
     cats.forEach(function (c) {
       if (c.type === 'rta') return;
       var v = available[mth + '|' + c.id];
       carry[c.id] = v === undefined ? (st.carry[c.id] || 0) : v;
-      snaps.push({ month: mth, categoryId: c.id, carryover: carry[c.id], locked: true });
+      if (closed) snaps.push({ month: mth, categoryId: c.id, carryover: carry[c.id], locked: true });
     });
-    snaps.push({ month: mth, categoryId: '__RTA__', carryover: st.rtaCarry, locked: true });
+    if (closed) snaps.push({ month: mth, categoryId: '__RTA__', carryover: st.rtaCarry, locked: true });
     lastReadyToAssign = st.readyToAssign;
     prevState = { carry: carry, rtaCarry: st.rtaCarry };
   });
@@ -1380,7 +1681,7 @@ function runImport_(register, planRows, accountMap) {
   log.push('Imported ' + accounts.length + ' accounts, ' + (cats.length - 1) + ' categories, ' +
            txns.length + ' transaction lines, ' + budgets.length + ' budget entries.');
   log.push('Dropped ' + skippedTransfer + ' duplicate transfer legs.');
-  log.push('Locked ' + snaps.length + ' carryover rows through ' + lastMonth +
+  log.push('Locked ' + snaps.length + ' carryover rows through ' + (lastLocked || '(no closed month)') +
            ' — YNAB is the source of truth for everything up to that month.');
   log.push('Ready to Assign starts at 0 (the export does not include it; the ' +
            'reconstruction was off by ' + Math.abs(rtaShift).toFixed(2) + ').');
@@ -1509,6 +1810,15 @@ function selfTest() {
   eq('tracking spending ignored by the budget', by.fun.available, 0);
   eq('but it moves net worth', computeBalances_(accounts, t6).inv.working, -500);
 
+  // 7. Buying into a tracking account with a category charges that category,
+  //    same as a direct expense would.
+  var b7 = [{ month: '2026-01', categoryId: 'fun', assigned: 200 }];
+  var t7 = [tx({ date: '2026-01-12', type: 'transfer', accountId: 'cash', toAccountId: 'inv',
+                 categoryId: 'fun', amount: -150 })];
+  by = index(computeMonth_('2026-01', null, cats, b7, t7, accounts));
+  eq('category charged for money moved into tracking', by.fun.available, 50);
+  eq('tracking account balance grows', computeBalances_(accounts, t7).inv.working, 150);
+
   // A future-dated paycheck is scheduled, not money in the account yet.
   var t6b = [{ accountId: 'cash', type: 'income', amount: 3800, date: '2026-02-03', cleared: false }];
   var b6b = computeBalances_(accounts, t6b, '2026-01-15');
@@ -1523,9 +1833,104 @@ function selfTest() {
   eq('ready to assign after budgeting',
      computeMonth_('2026-01', null, cats, b7, t7, accounts).readyToAssign, 2500);
 
+  // 7b. Ready to Assign is whatever assignments leave behind, which is why
+  // moveBudget() can treat RTA as a side of a move by simply not writing it:
+  // taking 60 off an envelope hands exactly 60 back to Ready to Assign.
+  var b7b = [{ month: '2026-01', categoryId: 'trans', assigned: 40 },
+             { month: '2026-01', categoryId: 'fun', assigned: 400 }];
+  var m7b = computeMonth_('2026-01', null, cats, b7b, t7, accounts);
+  eq('moving 60 out of an envelope returns it to ready to assign', m7b.readyToAssign, 2560);
+  eq('and the envelope keeps only what is left', index(m7b).trans.assigned, 40);
+
   // 8. A day-30 rule survives February.
   eq('february clamps day 30', Math.min(30, daysInMonth_('2026-02')), 28);
   eq('january keeps day 30', Math.min(30, daysInMonth_('2026-01')), 30);
+
+  // 9. The budget waits for the day, exactly like the account balance does:
+  //    a paycheck dated the 3rd funds nothing on the 1st.
+  var t9 = [tx({ date: '2026-01-03', type: 'income', accountId: 'cash',
+                 categoryId: 'fun', amount: 500 })];
+  eq('future paycheck does not fund the envelope yet',
+     index(computeMonth_('2026-01', null, cats, [], t9, accounts, '2026-01-01')).fun.available, 0);
+  eq('and it funds it once its day arrives',
+     index(computeMonth_('2026-01', null, cats, [], t9, accounts, '2026-01-03')).fun.available, 500);
+  eq('with no today, every row counts (the import relies on this)',
+     index(computeMonth_('2026-01', null, cats, [], t9, accounts)).fun.available, 500);
+  var t9b = [tx({ date: '2026-01-20', type: 'income', accountId: 'cash',
+                  categoryId: RTA, amount: 900 })];
+  eq('future income stays out of ready to assign too',
+     computeMonth_('2026-01', null, cats, [], t9b, accounts, '2026-01-05').readyToAssign, 0);
+  eq('a future card purchase reserves nothing in the payment envelope',
+     index(computeMonth_('2026-01', null, cats, [],
+       [tx({ date: '2026-01-28', type: 'expense', accountId: 'card',
+             categoryId: 'trans', amount: -20 })],
+       accounts, '2026-01-05')).paycard.available, 0);
+
+  // 10. A recurring income's splits land as activity, never as assignments:
+  //     runScheduledTransactions must not also call setAssigned_, or a $500
+  //     paycheck would leave $1000 in the envelope.
+  eq('income to a category funds it on its own',
+     index(computeMonth_('2026-01', null, cats, [], t9, accounts, '2026-01-03')).fun.available, 500);
+  eq('assigning it again on top would double it',
+     index(computeMonth_('2026-01', null, cats,
+       [{ month: '2026-01', categoryId: 'fun', assigned: 500 }], t9, accounts,
+       '2026-01-03')).fun.available, 1000);
+
+  // 11. The importer locks only closed months. Locking the running one froze a photo
+  //     of the import day as its close, so the next month inherited a full envelope.
+  eq('a month already over can be locked', isClosedMonth_('2026-09', '2026-10-01') ? 1 : 0, 1);
+  eq('the month still running cannot', isClosedMonth_('2026-10', '2026-10-31') ? 1 : 0, 0);
+  eq('nor can a future one', isClosedMonth_('2026-11', '2026-10-01') ? 1 : 0, 0);
+
+  // 12. "Post now": the next occurrence of a rule, and what the Scheduled list shows.
+  function is(label, got, want) { eq(label + ' (' + got + ')', got === want ? 1 : 0, 1); }
+  var rule = { id: 'r1', type: 'income', dayOfMonth: 3, accountId: 'cash', totalAmount: 500,
+               splitsJson: JSON.stringify([{ categoryId: 'fun', amount: 500 }]),
+               active: true, lastRunMonth: '2026-10' };
+  is('not yet run this month: due this month', nextOccurrence_(rule, '2026-11-01').date, '2026-11-03');
+  rule.lastRunMonth = '2026-11';
+  is('already ran this month: due next month', nextOccurrence_(rule, '2026-11-30').date, '2026-12-03');
+  is('day 31 clamps in february',
+     nextOccurrence_({ dayOfMonth: 31, lastRunMonth: '2027-01' }, '2027-01-20').date, '2027-02-28');
+  var up = upcomingItems_([rule], [], '2026-11-30');
+  eq('next month\'s paycheck is listed on the 30th', up.length, 1);
+  eq('as income into its envelope', up[0].splits[0].amount, 500);
+  // Posted early: lastRunMonth jumps to the consumed occurrence, so the list
+  // (and the nightly trigger) leave December alone.
+  rule.lastRunMonth = '2026-12';
+  eq('posted early, nothing left inside the horizon', upcomingItems_([rule], [], '2026-11-30').length, 0);
+  // A real future row already covering that occurrence is listed once, not twice.
+  var real = [tx({ date: '2026-12-03', type: 'income', accountId: 'cash', categoryId: 'fun',
+                   amount: 500, cleared: false, recurringId: 'r1' })];
+  eq('a real future row is not doubled by its rule', upcomingItems_([rule], real, '2026-11-30').length, 1);
+
+  // 12b. Reflect counts what went out, not net activity. A paycheck split straight
+  //      into envelopes (+50) and then spent (-40) is still $40 spent, though the
+  //      envelope's activity reads +10.
+  var t12 = [tx({ date: '2026-11-30', type: 'income', accountId: 'cash', categoryId: 'fun', amount: 50 }),
+             tx({ date: '2026-11-30', type: 'expense', accountId: 'cash', categoryId: 'fun', amount: -20 }),
+             tx({ date: '2026-11-30', type: 'expense', accountId: 'card', categoryId: 'fun', amount: -20 }),
+             tx({ date: '2026-11-30', type: 'transfer', accountId: 'cash', toAccountId: 'inv',
+                  categoryId: 'trans', amount: -15 }),
+             tx({ date: '2026-11-30', type: 'expense', accountId: 'inv', categoryId: 'trans', amount: -99 }),
+             tx({ date: '2026-12-02', type: 'expense', accountId: 'cash', categoryId: 'fun', amount: -7 })];
+  var f12 = monthFlows_('2026-11', t12, accounts, '2026-11-30');
+  eq('income into an envelope does not hide what was spent from it', f12.spent.fun, 40);
+  eq('income sent to an envelope still counts as income', f12.income, 50);
+  eq('buying into tracking counts, spending inside tracking does not', f12.spent.trans, 15);
+
+  // 13. Starter envelopes for a new install: plain categories, no clashes, and none
+  //     in the card payment group, which only createAccount() may fill.
+  var seed = defaultCategories_(), seen = {}, dupes = 0, special = 0;
+  seed.forEach(function (c) {
+    var key = c.groupName + '|' + String(c.name).toLowerCase();
+    if (seen[key]) dupes++;
+    seen[key] = true;
+    if (c.groupName === CC_GROUP || c.groupName === 'Inflow' || !c.name) special++;
+  });
+  eq('there are starter categories', seed.length > 0 ? 1 : 0, 1);
+  eq('no starter category is repeated', dupes, 0);
+  eq('none sits in a built-in group', special, 0);
 
   var msg = out.join('\n') + '\n\n' + pass + ' passed, ' + fail + ' failed.';
   Logger.log(msg);

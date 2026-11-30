@@ -13,9 +13,24 @@ var FILTER_ACCOUNT = '';
 var SHOW_SEARCH = false;
 var SEARCH = '';
 var SCHED_OPEN = false;
+// Spending can show the last N months ending at MONTH. Anything past one month is
+// fetched on its own (getSpendingRange), so it is cached like Reflect and dropped
+// with it whenever the budget changes.
+var SPEND_MONTHS = 1, SPEND_RANGE = null, SPEND_LOADING = '';
 var HOME_CLOSED = { summary: true };
-var REFLECT = null;
+// Reflect is fetched on its own (getReflect), not part of the state a mutation returns,
+// so it is cached here and has to be dropped whenever the budget changes. REFLECT_GEN
+// lets a reply that left before a change be told apart from a fresh one.
+var REFLECT = null, REFLECT_GEN = 0, REFLECT_LOADING = -1;
 var BUSY = false;
+
+/** Any change to the budget makes the cached Reflect page and Spending range stale. */
+function invalidateReflect() { REFLECT = null; REFLECT_GEN++; SPEND_RANGE = null; SPEND_LOADING = ''; }
+
+// "Average by category" card: how many months it looks at, which row is open,
+// and whether the list goes past the top few. Purely presentational.
+var REFLECT_WINDOW = 6, REFLECT_OPEN_CAT = null, REFLECT_SHOW_ALL = false;
+var AVG_TOP = 8;
 
 // --- server -----------------------------------------------------------------
 
@@ -28,20 +43,30 @@ function api(name, payload) {
   });
 }
 
-function call(name, payload, okMessage) {
-  if (BUSY) return Promise.resolve();
+/**
+ * A mutation. opts.keepOpen leaves the sheet up so the caller can show its own
+ * result; opts.after(state, prevState) runs once the new state is in place.
+ */
+function call(name, payload, okMessage, opts) {
+  if (BUSY) return Promise.resolve(null);
+  var o = opts || {};
+  var prev = S;
   BUSY = true;
+  beginBusy();
   return api(name, payload).then(function (state) {
     BUSY = false;
-    if (state && state.month) { S = state; MONTH = state.month; }
-    closeModal();
+    endBusy();
+    if (state && state.month) { S = state; MONTH = state.month; invalidateReflect(); }
+    if (!o.keepOpen) closeModal();
     render();
     if (okMessage) toast(okMessage);
+    if (o.after) o.after(state, prev);
     return state;
   }).catch(function (err) {
     // The message is the whole response to a failed write; rethrowing here only
     // produces unhandled rejections, since no caller acts on one.
     BUSY = false;
+    endBusy();
     toast(cleanError(err), true);
     return null;
   });
@@ -89,12 +114,54 @@ function esc(s) {
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
-function toast(msg, bad) {
+function toast(msg, bad, sticky) {
   var el = document.getElementById('toast');
   el.textContent = msg;
   el.className = 'toast on' + (bad ? ' bad' : '');
   clearTimeout(toast._t);
-  toast._t = setTimeout(function () { el.className = 'toast'; }, bad ? 4200 : 2200);
+  if (!sticky) toast._t = setTimeout(function () { el.className = 'toast'; }, bad ? 4200 : 2200);
+}
+
+function hideToast() {
+  clearTimeout(toast._t);
+  document.getElementById('toast').className = 'toast';
+}
+
+// A write takes a couple of seconds against Apps Script, so say so at once.
+var BUSY_BTN = null;
+var BUSY_TOAST = false;
+
+function beginBusy() {
+  var modal = document.getElementById('modal');
+  if (modal.classList.contains('on')) {
+    modal.classList.add('busy');
+    var btn = document.querySelector('#modalBody .btn:not(.ghost):not(.danger)');
+    if (btn) {
+      BUSY_BTN = { el: btn, html: btn.innerHTML };
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spin"></span>Saving…';
+    }
+    return;
+  }
+  // Nothing on screen to speak through (the inline Plan inputs), so the toast does.
+  BUSY_TOAST = true;
+  toast('Saving…', false, true);
+}
+
+function endBusy() {
+  document.getElementById('modal').classList.remove('busy');
+  if (BUSY_BTN) {
+    if (BUSY_BTN.el.isConnected) {
+      BUSY_BTN.el.disabled = false;
+      BUSY_BTN.el.innerHTML = BUSY_BTN.html;
+    }
+    BUSY_BTN = null;
+  }
+  if (BUSY_TOAST) {
+    // Whatever call() says next replaces it in this same tick, so there is no blink.
+    BUSY_TOAST = false;
+    hideToast();
+  }
 }
 
 // --- lookups ----------------------------------------------------------------
@@ -157,7 +224,9 @@ var ICON = {
   chart:  svg('<path d="M4 20V11M10 20V5M16 20v-6M21 20H3"/>'),
   pie:    svg('<path d="M11 3.5a8.5 8.5 0 1 0 9.5 9.5H11z"/><path d="M13.5 1.5v9h9a9 9 0 0 0-9-9z"/>', true),
   bars:   svg('<path d="M4 10h4v8H4zm6-7h4v15h-4zm6 4h4v11h-4zM3 19.5h18V22H3z"/>', true),
-  bank:   svg('<path d="M12 2 2.5 7v2h19V7zM4.5 10.5h2.5v7H4.5zm4.5 0h2.5v7H9zm4.5 0H16v7h-2.5zm4.5 0h2v7h-2zM2.5 19h19v2.5h-19z"/>', true)
+  check:  svg('<path d="M4.5 12.5l5 5 10-10.5"/>'),
+  bank:   svg('<path d="M12 2 2.5 7v2h19V7zM4.5 10.5h2.5v7H4.5zm4.5 0h2.5v7H9zm4.5 0H16v7h-2.5zm4.5 0h2v7h-2zM2.5 19h19v2.5h-19z"/>', true),
+  theme:  svg('<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" stroke="none"/>')
 };
 
 function iconBtn(icon, label, onclick, pressed) {
@@ -191,6 +260,7 @@ function renderTopbar() {
   var title = '', actions = '';
   if (TAB === 'home') {
     title = '<h1>My Budget</h1>';
+    actions = iconBtn(ICON.theme, 'Appearance', 'openThemePicker()');
   } else if (TAB === 'plan') {
     title = '<button class="month-btn" onclick="openMonthPicker()" aria-label="Choose month">' +
             '<h1>' + shortMonth(MONTH) + ' ' + MONTH.slice(0, 4) + '</h1>' +
@@ -212,24 +282,48 @@ function renderTopbar() {
   el.className = 'topbar' + (TAB === 'home' ? ' home' : '');
   el.innerHTML = '<div class="topbar-title">' + title + '</div>' +
                  '<div class="topbar-actions">' + actions + '</div>';
+  syncTopbarStuck();
 }
 
-/** Ready to Assign only earns space on screen when there is something to act on. */
+/** Frosts the sticky top bar only once the page has scrolled under it. */
+function syncTopbarStuck() {
+  var el = document.getElementById('topbar');
+  if (el) el.classList.toggle('stuck', window.scrollY > 2);
+}
+
+/**
+ * Ready to Assign only earns space on screen when there is something to act on —
+ * which is exactly when it should be tappable, so the banner doubles as the way
+ * into Move money with Ready to Assign on one side.
+ */
 function renderRtaBanner() {
   var el = document.getElementById('rtaBanner');
   var rta = S.readyToAssign;
   el.hidden = Math.abs(rta) < 0.005 || (TAB !== 'plan' && TAB !== 'home');
   if (el.hidden) return;
-  el.className = 'rta-banner' + (rta < 0 ? ' over' : '');
+  var over = rta < 0;
+  el.className = 'rta-banner' + (over ? ' over' : '');
+  el.setAttribute('role', 'button');
+  el.setAttribute('tabindex', '0');
+  el.setAttribute('aria-label', over
+    ? 'Assigned ' + money(-rta) + ' more than you have. Move money to fix it.'
+    : money(rta) + ' ready to assign. Move money to put it in an envelope.');
+  el.onclick = function () { openMoveMoney('RTA'); };
+  el.onkeydown = function (e) {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openMoveMoney('RTA'); }
+  };
   el.innerHTML = '<span class="amount num">' + money(rta) + '</span>' +
-    '<span class="caption">' + (rta < 0 ? 'Assigned more than you have' : 'Ready to Assign') + '</span>';
+    '<span class="caption">' + (over ? 'Assigned more than you have' : 'Ready to Assign') +
+      '<span class="hint">' + (over ? 'Tap to fix' : 'Tap to assign') + '</span>' +
+    '</span>' +
+    '<span class="rta-caret">' + ICON.right + '</span>';
 }
 
 function setTab(t) { TAB = t; window.scrollTo(0, 0); render(); }
 
 function setMonth(m) {
   MONTH = m;
-  REFLECT = null;
+  invalidateReflect();
   if (S) renderTopbar();
   load();
 }
@@ -395,11 +489,9 @@ function renderPlan() {
 }
 
 function openPlanMenu() {
-  var incomePlan = S.recurring.filter(function (r) { return r.type === 'income' && r.splits.length; })[0];
   openModal('Plan', '<div class="menu">' +
     '<button class="menu-item" onclick="openMonthPicker()">Choose month</button>' +
     '<button class="menu-item" onclick="openNewCategory()">Add category</button>' +
-    (incomePlan ? '<button class="menu-item" onclick="openIncomePlan(\'' + incomePlan.id + '\')">Assign from income plan</button>' : '') +
     '<button class="menu-item" onclick="closeModal();toggleHidden()">' +
       (SHOW_HIDDEN ? 'Hide dormant categories' : 'Show dormant categories') + '</button>' +
     '</div>');
@@ -420,7 +512,11 @@ function commitAssign(input, categoryId) {
 
 function renderSpending() {
   var el = document.getElementById('panel-spending');
-  var html = '';
+  var html = '<div class="spend-range"><span class="range-label">' + esc(spendRangeLabel()) + '</span>' +
+    '<div class="seg" role="group" aria-label="Months">' + [1, 3, 6, 12].map(function (n) {
+      return '<button class="' + (n === SPEND_MONTHS ? 'on' : '') + '" aria-pressed="' +
+             (n === SPEND_MONTHS) + '" onclick="setSpendMonths(' + n + ')">' + n + 'm</button>';
+    }).join('') + '</div></div>';
   if (SHOW_SEARCH) {
     html += '<div class="search-bar">' +
       '<input id="searchInput" type="search" placeholder="Search memo, category, account" value="' + esc(SEARCH) +
@@ -433,6 +529,41 @@ function renderSpending() {
   renderSpendingList();
 }
 
+function setSpendMonths(n) { SPEND_MONTHS = n; renderSpending(); }
+
+function spendRangeLabel() {
+  if (SPEND_MONTHS === 1) return monthLabel(MONTH);
+  var from = addMonths(MONTH, -(SPEND_MONTHS - 1));
+  return shortMonth(from) + ' ' + from.slice(0, 4) + ' – ' + shortMonth(MONTH) + ' ' + MONTH.slice(0, 4);
+}
+
+/**
+ * The transactions Spending lists: the state's own month for 1m, otherwise the
+ * cached range, or null while it is being fetched (the reply re-renders the list).
+ */
+function spendingTxns() {
+  if (SPEND_MONTHS === 1) return S.transactions;
+  if (SPEND_RANGE && SPEND_RANGE.month === MONTH && SPEND_RANGE.months === SPEND_MONTHS) {
+    return SPEND_RANGE.transactions;
+  }
+  var key = MONTH + '|' + SPEND_MONTHS;
+  if (SPEND_LOADING !== key) {
+    SPEND_LOADING = key;
+    api('getSpendingRange', { month: MONTH, months: SPEND_MONTHS }).then(function (r) {
+      if (SPEND_LOADING !== key) return;   // budget, month or range changed meanwhile
+      SPEND_LOADING = '';
+      SPEND_RANGE = r;
+      if (TAB === 'spending' && document.getElementById('spendList')) renderSpendingList();
+    }).catch(function (e) {
+      if (SPEND_LOADING !== key) return;
+      SPEND_LOADING = '';
+      var el = document.getElementById('spendList');
+      if (el) el.innerHTML = '<div class="loading">' + esc(cleanError(e)) + '</div>';
+    });
+  }
+  return null;
+}
+
 function txnSearchText(t) {
   return [t.memo, accountName(t.accountId), t.toAccountId ? accountName(t.toAccountId) : '']
     .concat(t.splits.map(function (s) { return categoryName(s.categoryId); }))
@@ -441,21 +572,33 @@ function txnSearchText(t) {
 
 function renderSpendingList() {
   var el = document.getElementById('spendList');
+  var all = spendingTxns();
+  if (!all) { el.innerHTML = '<div class="loading">Loading&hellip;</div>'; return; }
   var q = SEARCH.trim().toLowerCase();
-  var txns = S.transactions.filter(function (t) {
+  var txns = all.filter(function (t) {
     return (!FILTER_ACCOUNT || t.accountId === FILTER_ACCOUNT || t.toAccountId === FILTER_ACCOUNT) &&
            (!q || txnSearchText(t).indexOf(q) >= 0);
   });
 
-  if (!S.transactions.length) {
-    el.innerHTML = emptyState('No transactions in ' + monthLabel(MONTH),
+  if (!all.length && !(MONTH === S.today.slice(0, 7) && (S.upcoming || []).length)) {
+    el.innerHTML = emptyState('No transactions in ' + spendRangeLabel(),
       'Tap the Transaction button to record what you spent, what came in, or money you ' +
       'moved between accounts.', 'Add a transaction', 'openTxn()');
     return;
   }
 
-  var scheduled = txns.filter(function (t) { return !t.cleared && t.date > S.today; });
-  var posted = txns.filter(function (t) { return scheduled.indexOf(t) < 0; });
+  var isFuture = function (t) { return !t.cleared && t.date > S.today; };
+  var posted = txns.filter(function (t) { return !isFuture(t); });
+  // The running month looks ahead: everything due through the end of next month,
+  // including recurring rules not posted yet, each with a "Post now" button for
+  // money that arrived early. Other months keep their own future-dated rows.
+  var current = MONTH === S.today.slice(0, 7);
+  var scheduled = current
+    ? (S.upcoming || []).filter(function (t) {
+        return (!FILTER_ACCOUNT || t.accountId === FILTER_ACCOUNT || t.toAccountId === FILTER_ACCOUNT) &&
+               (!q || txnSearchText(t).indexOf(q) >= 0);
+      })
+    : txns.filter(isFuture).reverse();
 
   var html = '<button class="sched-head" onclick="SCHED_OPEN=!SCHED_OPEN;renderSpendingList()">' +
     '<span class="caret">' + (SCHED_OPEN ? ICON.down : ICON.right) + '</span>Scheduled' +
@@ -463,8 +606,9 @@ function renderSpendingList() {
     '<span class="cal">' + ICON.calendar + '</span></button>';
   if (SCHED_OPEN) {
     html += scheduled.length
-      ? scheduled.slice().reverse().map(txnRow).join('')
-      : '<div class="sched-empty">Nothing scheduled for the rest of ' + monthLabel(MONTH) + '.</div>';
+      ? (current ? scheduled.map(scheduledRow) : scheduled.map(txnRow)).join('')
+      : '<div class="sched-empty">' + (current ? 'Nothing scheduled.'
+          : 'Nothing scheduled for the rest of ' + monthLabel(MONTH) + '.') + '</div>';
   }
 
   if (!posted.length) {
@@ -480,6 +624,64 @@ function renderSpendingList() {
   });
 
   el.innerHTML = html;
+}
+
+/** An upcoming item with its due date and a "Post now" button for early money. */
+function scheduledRow(t, i) {
+  var post = t.virtual
+    ? 'call(\'postRecurringNow\', { ruleId: \'' + t.ruleId + '\', month: MONTH }, \'Posted\')'
+    : 'call(\'postTransactionNow\', { txnId: \'' + t.txnId + '\', month: MONTH }, \'Posted\')';
+  return '<div class="sched-item">' + txnRow(t) +
+    '<div class="sched-act"><span class="due">Due ' + t.date.slice(5, 7) + '/' + t.date.slice(8, 10) +
+      '/' + t.date.slice(0, 4) + '</span>' +
+      '<button class="btn small" onclick="' + post + '">Post now</button></div></div>';
+}
+
+/**
+ * A recurring rule's next occurrence, opened in the transaction editor so its
+ * split can be redistributed. Saving rewrites the rule, so the change applies
+ * to this occurrence and every later one; nothing posts until its day (or Post now).
+ */
+function openRuleEditor(ruleId) {
+  var r = (S.recurring || []).filter(function (x) { return x.id === ruleId; })[0];
+  if (!r) return;
+  var next = (S.upcoming || []).filter(function (x) { return x.virtual && x.ruleId === ruleId; })[0];
+  openTxn({
+    ruleId: r.id, nextDate: next ? next.date : '', type: r.type, accountId: r.accountId,
+    toAccountId: r.toAccountId || '', memo: r.memo || '',
+    amount: r.type === 'transfer' ? Math.abs(r.totalAmount).toFixed(2) : '',
+    splits: r.splits.length
+      ? r.splits.map(function (s) { return { categoryId: s.categoryId, amount: Math.abs(s.amount).toFixed(2) }; })
+      : [{ categoryId: '', amount: '' }],
+    repeat: true, repeatDay: r.dayOfMonth
+  });
+}
+
+function ruleFoot() {
+  var d = DRAFT;
+  var due = d.nextDate
+    ? 'Next due <b>' + d.nextDate.slice(5, 7) + '/' + d.nextDate.slice(8, 10) + '/' + d.nextDate.slice(0, 4) + '</b>. '
+    : '';
+  return '<p class="note-box">' + due + 'Changes apply to this and every following month.</p>' +
+    '<button class="btn danger" onclick="removeRule(\'' + d.ruleId + '\')">Stop repeating</button>' +
+    '<div class="sheet-foot"><button class="btn" onclick="submitRule()">Save schedule</button></div>';
+}
+
+function submitRule() {
+  readForm();
+  call('saveRecurring', {
+    id: DRAFT.ruleId, month: MONTH, type: DRAFT.type,
+    dayOfMonth: parseInt(DRAFT.repeatDay, 10) || 1,
+    accountId: DRAFT.accountId, toAccountId: DRAFT.toAccountId, memo: DRAFT.memo,
+    amount: parseFloat(DRAFT.amount) || 0, active: true,
+    splits: DRAFT.splits.map(function (s) {
+      return { categoryId: s.categoryId, amount: parseFloat(s.amount) || 0 };
+    })
+  }, 'Schedule updated');
+}
+
+function removeRule(ruleId) {
+  call('deleteRecurring', { id: ruleId, month: MONTH }, 'No longer repeating');
 }
 
 function txnRow(t) {
@@ -498,7 +700,10 @@ function txnRow(t) {
       : categoryName(t.splits.length ? t.splits[0].categoryId : '')) + '</span>';
     acct = accountName(t.accountId);
   }
-  return '<button class="txn" onclick="openTxnDetail(\'' + t.txnId + '\')">' +
+  // A rule's next occurrence has no row yet, so it opens the rule itself.
+  return '<button class="txn" onclick="' + (t.virtual
+      ? 'openRuleEditor(\'' + t.ruleId + '\')'
+      : 'openTxnDetail(\'' + t.txnId + '\')') + '">' +
     '<div class="txn-main">' + who +
       '<span class="amt num' + (isIn ? ' in' : '') + '">' +
         money(t.type === 'transfer' ? -Math.abs(t.amount) : t.amount, { plus: isIn }) +
@@ -518,6 +723,15 @@ function toggleSearch() {
 }
 
 function filterAccount(id) { FILTER_ACCOUNT = id; renderSpendingList(); }
+
+// Accounts → Spending, filtered to one account. Opens the search bar so the account
+// select shows the active filter and can be cleared from there.
+function showAccountSpending(id) {
+  FILTER_ACCOUNT = id;
+  SEARCH = '';
+  SHOW_SEARCH = true;
+  setTab('spending');
+}
 
 // --- Accounts ---------------------------------------------------------------
 
@@ -542,14 +756,17 @@ function renderAccounts() {
               '<span class="num">' + money(total) + '</span></div><div class="card">';
       list.forEach(function (a) {
         var pending = Math.abs(a.balance - a.cleared) > 0.005;
-        html += '<button class="acct' + (a.archived ? ' off' : '') + '" onclick="openAccount(\'' + a.id + '\')">' +
+        html += '<div class="acct-row' + (a.archived ? ' off' : '') + '">' +
+          '<button class="acct" onclick="showAccountSpending(\'' + a.id + '\')">' +
           '<span class="acct-ico ' + a.type + '">' + kind[2] + '</span>' +
           '<span class="label"><span class="name">' + esc(a.name) + (a.archived ? ' (archived)' : '') + '</span>' +
           (pending ? '<span class="sub num">' + money(a.cleared) + ' cleared</span>' : '') +
           (Math.abs(a.upcoming || 0) > 0.005 ? '<span class="sub num">' + money(a.upcoming, { plus: true }) +
             ' scheduled</span>' : '') + '</span>' +
           '<span class="bal num ' + (a.balance < -0.004 ? 'neg' : (a.balance > 0.004 ? 'pos' : '')) + '">' +
-          money(a.balance) + '</span></button>';
+          money(a.balance) + '</span></button>' +
+          iconBtn(ICON.dots, 'Account options', 'openAccount(\'' + a.id + '\')') +
+          '</div>';
       });
       html += '</div>';
     });
@@ -560,16 +777,27 @@ function renderAccounts() {
 
 // --- Reflect ----------------------------------------------------------------
 
-var BREAKDOWN_COLORS = ['#5558F0', '#8BC34A', '#D9AE3A', '#B83B3B', '#4447C8', '#7C83F5'];
+// Chart slices live in the palette too, so they follow the theme (see Estilos.html).
+var BREAKDOWN_COLORS = ['var(--chart-1)', 'var(--chart-2)', 'var(--chart-3)',
+                        'var(--chart-4)', 'var(--chart-5)', 'var(--chart-6)'];
 
 function renderReflect() {
   var el = document.getElementById('panel-reflect');
   if (!REFLECT || REFLECT.month !== MONTH) {
     el.innerHTML = '<div class="loading">Adding it up&hellip;</div>';
+    var gen = REFLECT_GEN;
+    if (REFLECT_LOADING === gen) return;   // already on its way
+    REFLECT_LOADING = gen;
     api('getReflect', MONTH).then(function (r) {
+      if (gen !== REFLECT_GEN) return;     // the budget changed meanwhile; a newer one follows
+      REFLECT_LOADING = -1;
       REFLECT = r;
       if (TAB === 'reflect') renderReflect();
-    }).catch(function (e) { el.innerHTML = '<div class="loading">' + esc(cleanError(e)) + '</div>'; });
+    }).catch(function (e) {
+      if (gen !== REFLECT_GEN) return;
+      REFLECT_LOADING = -1;
+      el.innerHTML = '<div class="loading">' + esc(cleanError(e)) + '</div>';
+    });
     return;
   }
 
@@ -624,6 +852,8 @@ function renderReflect() {
     html += '</section>';
   }
 
+  html += averageCard(r.categoryTrend);
+
   var active =r.trend.filter(function (t) { return t.spent > 0 || t.income > 0; });
   var avgSpent = active.reduce(function (s, t) { return s + t.spent; }, 0) / (active.length || 1);
   var avgIncome = active.reduce(function (s, t) { return s + t.income; }, 0) / (active.length || 1);
@@ -657,6 +887,104 @@ function renderReflect() {
   el.innerHTML = html;
 }
 
+/**
+ * Per-category monthly average over the last `win` months of a getReflect
+ * categoryTrend. Only closed months count — a month still running would drag the
+ * average down — and nothing before the first month with data, so a new budget
+ * isn't diluted by empty months. With no closed month yet, the running one is all
+ * there is, and it is used.
+ */
+function categoryAverages(ct, win) {
+  var n = ct.months.length, from = Math.max(0, n - win);
+  var months = ct.months.slice(from);
+  var counted = [];
+  months.forEach(function (m, i) {
+    if (m >= ct.firstMonth && m < ct.currentMonth) counted.push(i);
+  });
+  var soFar = false;
+  if (!counted.length) {
+    var cur = months.indexOf(ct.currentMonth);
+    if (cur >= 0) { counted.push(cur); soFar = true; }
+  }
+  var rows = ct.rows.map(function (row) {
+    var series = row.spent.slice(from);
+    var sum = counted.reduce(function (s, i) { return s + series[i]; }, 0);
+    return { id: row.id, name: row.name, group: row.group, series: series,
+             avg: counted.length ? Math.round(sum / counted.length * 100) / 100 : 0 };
+  }).filter(function (row) { return row.avg > 0.004; });
+  rows.sort(function (a, b) { return b.avg - a.avg || (a.name < b.name ? -1 : 1); });
+  return { months: months, rows: rows, basis: counted.length, soFar: soFar };
+}
+
+function moneyShort(n) { return currency() + Math.round(Number(n) || 0).toLocaleString('en-US'); }
+
+function averageCard(ct) {
+  if (!ct) return '';
+  var a = categoryAverages(ct, REFLECT_WINDOW);
+  var html = '<section class="card report" id="avgCard">' +
+    '<div class="report-head">' + ICON.chart + '<span>Average by category</span>' +
+      '<div class="seg" role="group" aria-label="Months">' + [3, 6, 12].map(function (n) {
+        return '<button class="' + (n === REFLECT_WINDOW ? 'on' : '') + '" aria-pressed="' +
+               (n === REFLECT_WINDOW) + '" onclick="setReflectWindow(' + n + ')">' + n + 'm</button>';
+      }).join('') + '</div>' +
+    '</div>';
+  if (!a.rows.length) {
+    return html + '<p class="faint">Spend a few weeks and your averages will show up here.</p></section>';
+  }
+  html += '<p class="sub">' + (a.soFar ? 'Monthly spending · this month so far'
+    : 'Monthly average · last ' + a.basis + ' closed month' + (a.basis === 1 ? '' : 's')) + '</p>';
+
+  var shown = REFLECT_SHOW_ALL ? a.rows : a.rows.slice(0, AVG_TOP);
+  shown.forEach(function (row) {
+    var peak = Math.max.apply(null, row.series.concat([0.01]));
+    var open = REFLECT_OPEN_CAT === row.id;
+    html += '<button class="avg-row" aria-expanded="' + open + '" onclick="toggleReflectCat(\'' + row.id + '\')">' +
+      '<span class="name">' + esc(row.name) + '</span>' +
+      '<span class="avg num">' + money(row.avg) + ' <small>/ mo</small></span>' +
+      '<span class="spark" aria-hidden="true">' + row.series.map(function (v, i) {
+        var m = a.months[i];
+        var cls = m === ct.currentMonth ? 'now' : (m < ct.firstMonth || m > ct.currentMonth ? 'out-of-range' : '');
+        return '<i class="' + cls + '" style="height:' + Math.max(8, v / peak * 100) + '%"></i>';
+      }).join('') + '</span></button>';
+    if (open) html += averageDetail(row, a.months, ct.currentMonth, peak, a.soFar);
+  });
+  if (a.rows.length > AVG_TOP) {
+    html += '<button class="show-all" onclick="toggleReflectAll()">' +
+      (REFLECT_SHOW_ALL ? 'Show top ' + AVG_TOP : 'Show all ' + a.rows.length + ' categories') + '</button>';
+  }
+  return html + '</section>';
+}
+
+/** One category month by month, with its best and worst closed month. */
+function averageDetail(row, months, currentMonth, peak, soFar) {
+  var html = '<div class="avg-detail"><div class="cols">';
+  var hi = null, lo = null;
+  row.series.forEach(function (v, i) {
+    var m = months[i], now = m === currentMonth;
+    html += '<div class="col' + (now ? ' now' : '') + '">' +
+      '<div class="bar"><i style="height:' + Math.max(2, v / peak * 100) + '%"></i></div>' +
+      '<div class="v num">' + (v > 0.004 ? moneyShort(v) : '–') + '</div>' +
+      '<div class="m">' + shortMonth(m) + (now ? '*' : '') + '</div></div>';
+    if (m < currentMonth && v > 0.004) {
+      if (!hi || v > hi.v) hi = { m: m, v: v };
+      if (!lo || v < lo.v) lo = { m: m, v: v };
+    }
+  });
+  html += '</div>';
+  if (hi) {
+    html += '<div class="extremes">Highest: ' + shortMonth(hi.m) + ' ' + money(hi.v) +
+            (lo && lo.m !== hi.m ? ' · Lowest: ' + shortMonth(lo.m) + ' ' + money(lo.v) : '') + '</div>';
+  }
+  if (months.indexOf(currentMonth) >= 0) {
+    html += '<div class="extremes">* in progress' + (soFar ? '' : ', not in the average') + '</div>';
+  }
+  return html + '</div>';
+}
+
+function setReflectWindow(n) { REFLECT_WINDOW = n; renderReflect(); }
+function toggleReflectCat(id) { REFLECT_OPEN_CAT = REFLECT_OPEN_CAT === id ? null : id; renderReflect(); }
+function toggleReflectAll() { REFLECT_SHOW_ALL = !REFLECT_SHOW_ALL; renderReflect(); }
+
 function stat(value, key, tone) {
   return '<div class="stat"><span class="v num ' + (tone || '') + '">' + value + '</span>' +
          '<span class="k">' + esc(key) + '</span></div>';
@@ -664,17 +992,43 @@ function stat(value, key, tone) {
 
 // --- modal plumbing ---------------------------------------------------------
 
+var SHEET_STACK = [];
+
 function openModal(title, body) {
-  document.getElementById('modalTitle').textContent = title;
-  document.getElementById('modalBody').innerHTML = body;
+  SHEET_STACK = [];
+  paintSheet(title, body);
   document.getElementById('scrim').classList.add('on');
   document.getElementById('modal').classList.add('on');
   document.body.style.overflow = 'hidden';
 }
 
+function paintSheet(title, body) {
+  document.getElementById('modalTitle').textContent = title;
+  document.getElementById('modalBody').innerHTML = body;
+  document.getElementById('modalBack').hidden = !SHEET_STACK.length;
+  document.getElementById('modal').scrollTop = 0;
+}
+
+/**
+ * A second layer inside the one sheet element: pickers that need the room a
+ * <select> does not have. restore() re-renders the layer underneath, which is
+ * why every caller dumps its fields into its draft before pushing.
+ */
+function pushSheet(title, body, restore) {
+  SHEET_STACK.push({ title: document.getElementById('modalTitle').textContent, restore: restore });
+  paintSheet(title, body);
+}
+
+function popSheet() {
+  var prev = SHEET_STACK.pop();
+  if (!prev) { closeModal(); return; }
+  paintSheet(prev.title, prev.restore());
+}
+
 function closeModal() {
+  SHEET_STACK = [];
   document.getElementById('scrim').classList.remove('on');
-  document.getElementById('modal').classList.remove('on');
+  document.getElementById('modal').classList.remove('on', 'busy');
   document.body.style.overflow = '';
 }
 
@@ -683,35 +1037,29 @@ function field(label, inner) {
 }
 
 function accountOptions(selected, filter) {
-  return S.accounts.filter(function (a) { return !a.archived && (!filter || filter(a)); })
+  return S.accounts.filter(function (a) {
+      return (!a.archived || a.id === selected) && (!filter || filter(a));
+    })
     .map(function (a) {
       return '<option value="' + a.id + '"' + (a.id === selected ? ' selected' : '') + '>' +
              esc(a.name) + '</option>';
     }).join('');
 }
 
-function categoryOptions(selected, includeRta) {
-  var out = includeRta
-    ? '<option value="RTA"' + (selected === 'RTA' ? ' selected' : '') + '>Ready to assign</option>'
-    : '<option value="">Choose a category</option>';
-  var lastGroup = null;
-  budgetableCategories().forEach(function (c) {
-    if (c.type === 'cc_payment') return;
-    if (c.groupName !== lastGroup) {
-      if (lastGroup !== null) out += '</optgroup>';
-      out += '<optgroup label="' + esc(c.groupName) + '">';
-      lastGroup = c.groupName;
-    }
-    out += '<option value="' + c.id + '"' + (c.id === selected ? ' selected' : '') + '>' +
-           esc(c.name) + '</option>';
-  });
-  if (lastGroup !== null) out += '</optgroup>';
-  return out;
-}
-
 // --- the "+" sheet: expense, income, transfer -------------------------------
 
 var DRAFT = null;
+
+var TXN_TYPES = {
+  expense:  { label: 'Spending', icon: 'cash' },
+  income:   { label: 'Income',   icon: 'bank' },
+  transfer: { label: 'Transfer', icon: 'swap' }
+};
+
+function txnTitle() {
+  if (DRAFT && DRAFT.ruleId) return 'Edit schedule';
+  return DRAFT && DRAFT.txnId ? 'Edit transaction' : 'New transaction';
+}
 
 function openTxn(existing) {
   if (!S.accounts.filter(function (a) { return !a.archived; }).length) {
@@ -723,87 +1071,274 @@ function openTxn(existing) {
     type: 'expense', date: S.today, accountId: '', toAccountId: '', memo: '',
     splits: [{ categoryId: '', amount: '' }], amount: '', repeat: false, repeatDay: +S.today.slice(8, 10)
   };
-  openModal(existing && existing.txnId ? 'Edit transaction' : 'New transaction', txnForm());
+  openModal(txnTitle(), txnForm());
 }
 
 function txnForm() {
   var d = DRAFT;
-  var seg = ['expense', 'income', 'transfer'].map(function (t) {
-    return '<button aria-selected="' + (d.type === t) + '" onclick="setTxnType(\'' + t + '\')">' +
-           t.charAt(0).toUpperCase() + t.slice(1) + '</button>';
-  }).join('');
+  var t = TXN_TYPES[d.type];
 
-  var html = '<div class="segment">' + seg + '</div>';
+  var html = '<div class="sheet-hero">' + heroAmount() +
+    '<button class="type-pill" onclick="openTypePicker()">' + ICON[t.icon] +
+    '<span>' + t.label + '</span>' + ICON.down + '</button></div>';
 
   if (d.type === 'transfer') {
-    html += field('Amount',
-      '<div class="amount-field"><input id="fAmount" inputmode="decimal" placeholder="0.00" value="' +
-      esc(d.amount) + '"></div>');
-    html += '<div class="field"><div class="row2">' +
-      '<div><label>From</label><select id="fAccount">' + accountOptions(d.accountId) + '</select></div>' +
-      '<div><label>To</label><select id="fToAccount">' + accountOptions(d.toAccountId) + '</select></div>' +
-      '</div></div>';
-    html += '<p id="transferHint" class="split-foot" style="border-radius:9px;margin-bottom:14px;display:none"></p>';
+    html += '<div class="rows">' +
+      rowSelect('From', 'fAccount', 'swap', accountOptions(d.accountId), 'onTransferAccountChange()') +
+      rowSelect('To', 'fToAccount', 'swap', accountOptions(d.toAccountId), 'onTransferAccountChange()') +
+      (d.ruleId ? rowDay() : rowDate()) + '</div>';
+    if (transferNeedsCategory()) {
+      html += '<div class="rows">' + catRow(0, 'Category', false) +
+        '<small class="row-hint">Money moving into a tracking account counts as spent from this category.</small></div>';
+    }
   } else {
-    html += field('Account', '<select id="fAccount">' + accountOptions(d.accountId) + '</select>');
-    html += '<div class="field"><label>' +
-      (d.type === 'income' ? 'Where it goes' : 'Category') + '</label>' +
-      '<div class="splits" id="splits">' + splitRows() + '</div>' +
-      '<div class="split-foot"><button class="add" onclick="addSplit()">Add another category</button>' +
-      '<span class="sum num" id="splitSum"></span></div></div>';
+    html += '<div class="rows">' + categoryRows() + '</div>' +
+      '<div class="rows">' + rowSelect('Account', 'fAccount', 'card', accountOptions(d.accountId)) +
+      (d.ruleId ? rowDay() : rowDate()) + '</div>';
   }
 
-  html += '<div class="field"><div class="row2">' +
-    '<div><label>Date</label><input type="date" id="fDate" value="' + esc(d.date) + '"></div>' +
-    '<div><label>Memo</label><input id="fMemo" placeholder="Optional" value="' + esc(d.memo) + '"></div>' +
+  html += '<div class="rows"><div class="row-item">' + ICON.edit +
+    '<span class="row-main"><span class="row-label">Memo</span>' +
+    '<input class="row-control" id="fMemo" placeholder="Optional" value="' + esc(d.memo) + '">' +
+    '</span></div></div>';
+
+  if (d.ruleId) return html + ruleFoot();
+
+  html += '<div class="rows">' +
+    '<label class="row-item row-check">' + ICON.calendar +
+      '<span class="row-main"><span class="row-label">Repeat this every month</span></span>' +
+      '<input type="checkbox" id="fRepeat"' + (d.repeat ? ' checked' : '') +
+      ' onchange="toggleRepeatDay(this.checked)"></label>' +
+    '<div id="repeatDay"' + (d.repeat ? '' : ' hidden') + '>' +
+      '<div class="row-item"><span class="row-main">' +
+        '<span class="row-label">Day of the month</span>' +
+        '<input class="row-control num" type="number" min="1" max="31" id="fRepeatDay" value="' +
+        esc(d.repeatDay) + '"></span></div>' +
+      '<small class="row-hint">A day past the end of a short month runs on its last day instead.</small>' +
     '</div></div>';
 
-  html += '<label class="check"><input type="checkbox" id="fRepeat"' + (d.repeat ? ' checked' : '') +
-    ' onchange="document.getElementById(\'repeatDay\').style.display=this.checked?\'block\':\'none\'">' +
-    'Repeat this every month</label>' +
-    '<div class="field" id="repeatDay" style="display:' + (d.repeat ? 'block' : 'none') + '">' +
-    '<label>Day of the month</label><input type="number" min="1" max="31" id="fRepeatDay" value="' +
-    esc(d.repeatDay) + '"><p class="split-foot" style="border-radius:9px;margin-top:8px">' +
-    'A day past the end of a short month runs on its last day instead.</p></div>';
-
-  html += '<button class="btn" onclick="submitTxn()">' +
-          (d.txnId ? 'Save changes' : 'Record it') + '</button>';
   if (d.txnId) {
     html += '<button class="btn danger" onclick="removeTxn(\'' + d.txnId + '\')">Delete transaction</button>';
   }
+  html += '<div class="sheet-foot"><button class="btn" onclick="submitTxn()">' +
+          (d.txnId ? 'Save changes' : 'Record it') + '</button></div>';
   return html;
 }
 
-function splitRows() {
-  return DRAFT.splits.map(function (s, i) {
-    return '<div class="split-row">' +
-      '<select onchange="DRAFT.splits[' + i + '].categoryId=this.value">' +
-        categoryOptions(s.categoryId, DRAFT.type === 'income') + '</select>' +
-      '<input inputmode="decimal" placeholder="0.00" value="' + esc(s.amount) +
-        '" oninput="DRAFT.splits[' + i + '].amount=this.value;updateSum()">' +
-      (DRAFT.splits.length > 1
-        ? '<button class="drop" onclick="dropSplit(' + i + ')" aria-label="Remove line">&times;</button>'
-        : '<span></span>') +
-      '</div>';
-  }).join('');
+/**
+ * One big number at the top. On a single-category entry it *is* that line's
+ * amount; once the entry is split it becomes the running total of the lines,
+ * since the backend has no transaction-level amount to fall back on.
+ */
+function heroAmount() {
+  if (DRAFT.type !== 'transfer' && DRAFT.splits.length > 1) {
+    return '<div class="hero-amount num" id="heroTotal">' + money(splitTotal()) + '</div>';
+  }
+  return '<input class="hero-amount num" id="fHero" inputmode="decimal" placeholder="' + money(0) +
+    '" value="' + esc(heroDisplay()) + '" oninput="setHeroAmount(this.value)"' +
+    ' onfocus="this.value=heroRaw()" onblur="this.value=heroDisplay()">';
 }
 
-function readForm() {
-  var g = function (id) { var e = document.getElementById(id); return e ? e.value : ''; };
-  DRAFT.date = g('fDate') || DRAFT.date;
-  DRAFT.memo = g('fMemo');
-  DRAFT.accountId = g('fAccount');
-  DRAFT.toAccountId = g('fToAccount');
-  DRAFT.amount = g('fAmount');
-  var rep = document.getElementById('fRepeat');
-  DRAFT.repeat = rep ? rep.checked : false;
-  DRAFT.repeatDay = g('fRepeatDay') || DRAFT.repeatDay;
+function heroRaw() {
+  if (DRAFT.type === 'transfer') return DRAFT.amount || '';
+  return DRAFT.splits[0] ? (DRAFT.splits[0].amount || '') : '';
+}
+
+// Formatted only while the field is at rest; the draft always holds the raw text.
+function heroDisplay() {
+  var raw = heroRaw();
+  return raw === '' ? '' : money(parseFloat(raw) || 0);
+}
+
+function setHeroAmount(v) {
+  if (DRAFT.type === 'transfer') DRAFT.amount = v;
+  else if (DRAFT.splits[0]) DRAFT.splits[0].amount = v;
+}
+
+function rowSelect(label, id, icon, options, onchange) {
+  return '<label class="row-item">' + ICON[icon] +
+    '<span class="row-main"><span class="row-label">' + esc(label) + '</span>' +
+    '<select class="row-control" id="' + id + '"' +
+      (onchange ? ' onchange="' + onchange + '"' : '') + '>' + options + '</select></span>' +
+    '<span class="row-caret">' + ICON.down + '</span></label>';
+}
+
+/** A cash/credit account buying into a tracking one must charge a category. */
+function transferNeedsCategory() {
+  var from = accountById(DRAFT.accountId), to = accountById(DRAFT.toAccountId);
+  return !!to && to.type === 'tracking' && (!from || from.type !== 'tracking');
+}
+
+function onTransferAccountChange() {
+  readForm();
+  repaintTxn();
+}
+
+/** Schedule mode: the rule repeats on a day of the month, not on one date. */
+function rowDay() {
+  return '<div class="row-item">' + ICON.calendar +
+    '<span class="row-main"><span class="row-label">Day of the month</span>' +
+    '<input class="row-control num" type="number" min="1" max="31" id="fRepeatDay" value="' +
+    esc(DRAFT.repeatDay) + '"></span></div>';
+}
+
+function rowDate() {
+  return '<label class="row-item">' + ICON.calendar +
+    '<span class="row-main"><span class="row-label">Date</span>' +
+    '<input class="row-control" type="date" id="fDate" value="' + esc(DRAFT.date) + '"></span></label>';
+}
+
+function categoryRows() {
+  var label = DRAFT.type === 'income' ? 'Where it goes' : 'Category';
+  var multi = DRAFT.splits.length > 1;
+  return DRAFT.splits.map(function (s, i) {
+    return catRow(i, multi ? label + ' ' + (i + 1) : label, multi);
+  }).join('') +
+    '<div class="split-foot"><button class="add" onclick="addSplit()">Add another category</button>' +
+    '<span class="sum num" id="splitSum"></span></div>';
+}
+
+function catRow(i, label, withAmount) {
+  var s = DRAFT.splits[i];
+  var c = categoryInfo(s.categoryId);
+  return '<div class="row-item">' +
+    '<button class="row-open" onclick="openCategoryPicker(' + i + ')">' + ICON.pie +
+      '<span class="row-main"><span class="row-label">' + esc(label) + '</span>' +
+      (c
+        ? '<span class="row-value">' + esc(c.name) + '</span>' +
+          '<span class="row-note num ' + c.tone + '">' + money(c.available) + ' available</span>'
+        : '<span class="row-value muted">Choose a category</span>') +
+      '</span></button>' +
+    (withAmount
+      ? '<input class="row-amount num" inputmode="decimal" placeholder="0.00" value="' + esc(s.amount) +
+          '" oninput="DRAFT.splits[' + i + '].amount=this.value;updateSum()">' +
+        '<button class="drop" onclick="dropSplit(' + i + ')" aria-label="Remove line">&times;</button>'
+      : '<span class="row-caret">' + ICON.right + '</span>') +
+    '</div>';
+}
+
+/** Name and envelope balance for anything a split can point at, RTA included. */
+function categoryInfo(id) {
+  if (!id) return null;
+  if (id === 'RTA') {
+    var rta = S.readyToAssign;
+    return { id: 'RTA', name: 'Ready to assign', groupName: 'Inflow', type: 'rta',
+             available: rta,
+             tone: rta < -0.004 ? 'neg' : (rta > 0.005 ? 'pos' : '') };
+  }
+  var c = categoryById(id);
+  if (!c) return null;
+  return { id: c.id, name: c.name, groupName: c.groupName, type: c.type,
+           available: c.available, tone: pillTone(c) };
+}
+
+// --- picking the type and the envelope --------------------------------------
+
+function openTypePicker() {
+  readForm();
+  var body = Object.keys(TXN_TYPES).map(function (k) {
+    return '<button class="menu-item type-opt" onclick="setTxnType(\'' + k + '\')">' +
+      ICON[TXN_TYPES[k].icon] + '<span>' + TXN_TYPES[k].label + '</span>' +
+      (DRAFT.type === k ? '<span class="type-on">&#10003;</span>' : '') + '</button>';
+  }).join('');
+  pushSheet('Transaction type', body, txnForm);
 }
 
 function setTxnType(t) {
-  readForm();
+  var prev = SHEET_STACK.pop();
+  // The amount lives in a different place per type, so carry it across by hand.
+  var amount = DRAFT.type !== 'transfer' && DRAFT.splits.length > 1
+    ? String(splitTotal() || '')
+    : heroRaw();
   DRAFT.type = t;
-  if (t !== 'transfer' && !DRAFT.splits.length) DRAFT.splits = [{ categoryId: '', amount: '' }];
+  if (!DRAFT.splits.length) DRAFT.splits = [{ categoryId: '', amount: '' }];
+  if (t === 'transfer') DRAFT.amount = amount;
+  else if (DRAFT.splits.length === 1 && !DRAFT.splits[0].amount) DRAFT.splits[0].amount = amount;
+  // Income lands in Ready to Assign unless told otherwise; spending never does.
+  DRAFT.splits.forEach(function (s) {
+    if (t === 'income' && !s.categoryId) s.categoryId = 'RTA';
+    if (t !== 'income' && s.categoryId === 'RTA') s.categoryId = '';
+  });
+  paintSheet(prev ? prev.title : txnTitle(), txnForm());
+  updateSum();
+}
+
+function openCategoryPicker(i) {
+  readForm();
+  var body = '<div class="cat-search"><input id="catSearch" placeholder="Search categories"' +
+      ' autocomplete="off" oninput="filterCategoryPick(' + i + ', this.value)"></div>' +
+    // S only ever holds one month, so say which one these balances come from.
+    (DRAFT.date.slice(0, 7) !== MONTH
+      ? '<p class="split-foot" style="border-radius:9px;margin-bottom:6px">Balances shown are for ' +
+        esc(monthLabel(MONTH)) + '.</p>'
+      : '') +
+    '<div class="pick-list cat-list" id="catPickList">' + categoryPickList(i, '') + '</div>';
+  pushSheet(DRAFT.type === 'income' ? 'Where it goes' : 'Choose a category', body, txnForm);
+}
+
+/** Dormant envelopes stay out of the way unless this line already points at one. */
+function pickableCategories(current) {
+  return S.categories.filter(function (c) {
+    return c.type === 'normal' && (!c.hidden || c.id === current);
+  }).sort(function (a, b) { return a.sortOrder - b.sortOrder; });
+}
+
+function categoryPickList(i, q) {
+  var current = DRAFT.splits[i] ? DRAFT.splits[i].categoryId : '';
+  var needle = String(q || '').toLowerCase();
+  var hit = function (name, group) {
+    return !needle || (name + ' ' + group).toLowerCase().indexOf(needle) >= 0;
+  };
+  var out = '', lastGroup = null, shown = 0;
+
+  if (DRAFT.type === 'income' && hit('Ready to assign', '')) {
+    out += catPickRow(i, categoryInfo('RTA'), current === 'RTA');
+    shown++;
+  }
+  pickableCategories(current).forEach(function (c) {
+    if (!hit(c.name, c.groupName)) return;
+    if (c.groupName !== lastGroup) {
+      out += '<div class="pick-group">' + esc(c.groupName) + '</div>';
+      lastGroup = c.groupName;
+    }
+    out += catPickRow(i, categoryInfo(c.id), c.id === current);
+    shown++;
+  });
+  return shown ? out : '<div class="empty"><p>Nothing matches that.</p></div>';
+}
+
+function catPickRow(i, c, on) {
+  return '<button class="pick cat-pick' + (on ? ' on' : '') + '" onclick="chooseCategory(' + i +
+    ', \'' + c.id + '\')"><span class="cat-name">' + esc(c.name) + '</span>' +
+    '<span class="num ' + c.tone + '">' + money(c.available) + '</span></button>';
+}
+
+function filterCategoryPick(i, q) {
+  document.getElementById('catPickList').innerHTML = categoryPickList(i, q);
+}
+
+function chooseCategory(i, id) {
+  if (DRAFT.splits[i]) DRAFT.splits[i].categoryId = id;
+  popSheet();
+}
+
+// --- draft plumbing ---------------------------------------------------------
+
+function readForm() {
+  var set = function (id, fn) { var e = document.getElementById(id); if (e) fn(e); };
+  set('fDate', function (e) { if (e.value) DRAFT.date = e.value; });
+  set('fMemo', function (e) { DRAFT.memo = e.value; });
+  set('fAccount', function (e) { DRAFT.accountId = e.value; });
+  set('fToAccount', function (e) { DRAFT.toAccountId = e.value; });
+  set('fRepeat', function (e) { DRAFT.repeat = e.checked; });
+  set('fRepeatDay', function (e) { if (e.value) DRAFT.repeatDay = e.value; });
+  // Amounts are not read here: they write into DRAFT as they are typed, so they
+  // survive the sub-sheets and the type switch on their own.
+}
+
+function toggleRepeatDay(on) { document.getElementById('repeatDay').hidden = !on; }
+
+function repaintTxn() {
   document.getElementById('modalBody').innerHTML = txnForm();
   updateSum();
 }
@@ -811,23 +1346,29 @@ function setTxnType(t) {
 function addSplit() {
   readForm();
   DRAFT.splits.push({ categoryId: '', amount: '' });
-  document.getElementById('splits').innerHTML = splitRows();
-  updateSum();
+  repaintTxn();
 }
 
 function dropSplit(i) {
   readForm();
   DRAFT.splits.splice(i, 1);
-  document.getElementById('splits').innerHTML = splitRows();
-  updateSum();
+  if (!DRAFT.splits.length) DRAFT.splits = [{ categoryId: '', amount: '' }];
+  repaintTxn();
+}
+
+function splitTotal() {
+  return DRAFT.splits.reduce(function (a, s) { return a + (parseFloat(s.amount) || 0); }, 0);
 }
 
 function updateSum() {
-  var el = document.getElementById('splitSum');
-  if (!el) return;
-  var total = DRAFT.splits.reduce(function (a, s) { return a + (parseFloat(s.amount) || 0); }, 0);
-  el.textContent = DRAFT.splits.length > 1 ? 'Total ' + money(total) : '';
+  var total = splitTotal();
+  var sum = document.getElementById('splitSum');
+  if (sum) sum.textContent = DRAFT.splits.length > 1 ? 'Total ' + money(total) : '';
+  var hero = document.getElementById('heroTotal');
+  if (hero) hero.textContent = money(total);
 }
+
+// --- writing it, and showing what it did ------------------------------------
 
 function submitTxn() {
   readForm();
@@ -840,11 +1381,94 @@ function submitTxn() {
     }),
     repeat: { enabled: DRAFT.repeat, dayOfMonth: parseInt(DRAFT.repeatDay, 10) || 1 }
   };
-  call('saveTransaction', payload, DRAFT.txnId ? 'Transaction updated' : 'Recorded');
+  var before = txnSnapshot(payload);
+  call('saveTransaction', payload, null, {
+    keepOpen: true,
+    after: function () { showTxnResult(payload, before); }
+  });
+}
+
+/**
+ * What the envelopes and accounts hold right now. The same lookups read the new
+ * state once the write lands, and the difference is the confirmation card.
+ */
+function txnSnapshot(p) {
+  var cats = [], accounts = [], seen = {};
+  var addCat = function (id) {
+    if (!id || seen['c' + id]) return;
+    var c = categoryInfo(id);
+    if (!c) return;
+    seen['c' + id] = 1;
+    var cat = categoryById(id);
+    cats.push({ id: c.id, name: c.name, available: c.available,
+                kind: cat && cat.type === 'cc_payment' ? 'payment envelope' : 'available' });
+  };
+  var addAccount = function (id) {
+    if (!id || seen['a' + id]) return;
+    var a = accountById(id);
+    if (!a) return;
+    seen['a' + id] = 1;
+    accounts.push({ id: a.id, name: a.name, balance: a.balance });
+    addCat(a.paymentCategoryId);   // spending on a card also moves its payment envelope
+  };
+  p.splits.forEach(function (s) { if (s.amount) addCat(s.categoryId); });
+  addAccount(p.accountId);
+  addAccount(p.toAccountId);
+  return { cats: cats, accounts: accounts };
+}
+
+function showTxnResult(payload, before) {
+  // Only what actually moved: a card-to-card transfer leaves envelopes alone.
+  var moved = function (was, now) { return Math.abs(now - was) > 0.004; };
+  var rows = before.cats.map(function (b) {
+    var now = categoryInfo(b.id);
+    var val = now ? now.available : b.available;
+    return moved(b.available, val) ? deltaRow(b.name, b.kind, b.available, val, now ? now.tone : '') : '';
+  }).join('') + before.accounts.map(function (b) {
+    var a = accountById(b.id);
+    var val = a ? a.balance : b.balance;
+    return moved(b.balance, val) ? deltaRow(b.name, 'balance', b.balance, val, '') : '';
+  }).join('');
+
+  var total = payload.type === 'transfer'
+    ? payload.amount
+    : payload.splits.reduce(function (a, s) { return a + s.amount; }, 0);
+
+  SHEET_STACK = [];
+  paintSheet(payload.txnId ? 'Updated' : 'Recorded',
+    '<div class="confirm"><div class="confirm-head">' + ICON.check +
+      '<span class="num">' + money(total) + '</span></div>' +
+      '<p class="confirm-sub">' + esc(TXN_TYPES[payload.type].label) + ' &middot; ' +
+      esc(accountName(payload.accountId)) + ' &middot; ' + esc(payload.date) + '</p>' +
+      rows + '</div>' +
+    '<div class="inline-actions">' +
+      '<button class="btn ghost" onclick="closeModal()">Done</button>' +
+      '<button class="btn" onclick="recordAnother()">Record another</button></div>');
+}
+
+function deltaRow(name, kind, was, now, tone) {
+  return '<div class="delta"><span class="delta-name">' + esc(name) +
+    '<small class="delta-sub">' + esc(kind) + '</small></span>' +
+    '<span class="delta-nums"><span class="num was">' + money(was) + '</span>' +
+    '<span class="arrow">&rarr;</span>' +
+    '<span class="num now ' + (tone || '') + '">' + money(now) + '</span></span></div>';
+}
+
+/** Logging a few things in a row: keep the account and the date, drop the rest. */
+function recordAnother() {
+  var prev = DRAFT || {};
+  var date = prev.date || S.today;
+  openTxn({
+    type: prev.type || 'expense', date: date, accountId: prev.accountId || '',
+    toAccountId: prev.toAccountId || '', memo: '', splits: [{ categoryId: '', amount: '' }],
+    amount: '', repeat: false, repeatDay: +date.slice(8, 10)
+  });
 }
 
 function openTxnDetail(txnId) {
-  var t = S.transactions.filter(function (x) { return x.txnId === txnId; })[0];
+  // Next month's scheduled rows are listed from S.upcoming, not S.transactions.
+  var t = S.transactions.concat(S.upcoming || [])
+           .filter(function (x) { return x.txnId && x.txnId === txnId; })[0];
   if (!t) return;
   openTxn({
     txnId: t.txnId, type: t.type, date: t.date, accountId: t.accountId,
@@ -862,31 +1486,55 @@ function removeTxn(txnId) {
 
 // --- move money between envelopes -------------------------------------------
 
+/**
+ * The one screen for rebalancing. `categoryId` is the side that stays put; the
+ * other side is picked from the list. Either side can be Ready to Assign, which
+ * is what makes an over-assigned month fixable: pull the shortfall back out of
+ * an envelope and Ready to Assign returns to zero.
+ */
 function openMoveMoney(categoryId) {
-  var c = categoryById(categoryId);
+  var c = categoryInfo(categoryId);
   if (!c) return;
-  var others = budgetableCategories().filter(function (x) { return x.id !== categoryId; });
+  var isRta = categoryId === 'RTA';
+  var raw = categoryById(categoryId);     // null for RTA; only hide/delete needs it
+
+  var others = budgetableCategories().filter(function (x) { return x.id !== categoryId; })
+                                     .map(function (x) { return categoryInfo(x.id); });
+  if (!isRta) others.unshift(categoryInfo('RTA'));
   if (!others.length) { toast('You need a second category to move money', true); return; }
 
+  // Over-assigned, or money still sitting idle: open pointing the right way with
+  // the exact amount that squares the month already filled in. Envelope-to-envelope
+  // moves keep their old default of "into this one".
+  var gap = isRta ? S.readyToAssign : 0;
+  var over = gap < -0.004;                // Ready to Assign is short: money must come back in
+  var into = isRta ? over : true;
+  var preset = Math.abs(gap) < 0.005 ? '' : Math.abs(gap).toFixed(2);
+
   openModal('Move money',
-    '<p class="split-foot" style="border-radius:9px;margin-bottom:16px">' +
-      esc(c.name) + ' has <b class="num">' + money(c.available) + '</b> available.</p>' +
-    field('Amount', '<div class="amount-field"><input id="mvAmount" inputmode="decimal" placeholder="0.00"></div>') +
+    '<p class="note-box">' +
+      (over
+        ? 'You have assigned <b class="num">' + money(-gap) + '</b> more than you have. ' +
+          'Take it back out of an envelope to square the month.'
+        : esc(c.name) + ' has <b class="num">' + money(c.available) + '</b> available.') +
+      '</p>' +
+    field('Amount', '<div class="amount-field"><input id="mvAmount" inputmode="decimal" ' +
+      'placeholder="0.00" value="' + preset + '"></div>') +
     field('Direction',
       '<select id="mvDir">' +
-        '<option value="in">Move into ' + esc(c.name) + '</option>' +
-        '<option value="out">Move out of ' + esc(c.name) + '</option>' +
+        '<option value="in"' + (into ? ' selected' : '') + '>Move into ' + esc(c.name) + '</option>' +
+        '<option value="out"' + (into ? '' : ' selected') + '>Move out of ' + esc(c.name) + '</option>' +
       '</select>') +
-    field('Other category',
+    field(isRta ? 'Envelope' : 'Other category',
       '<select id="mvOther">' + others.map(function (x) {
         return '<option value="' + x.id + '">' + esc(x.groupName) + ' &middot; ' + esc(x.name) +
                ' (' + money(x.available) + ')</option>';
       }).join('') + '</select>') +
     '<button class="btn" onclick="submitMove(\'' + categoryId + '\')">Move it</button>' +
-    (c.type === 'normal'
+    (raw && raw.type === 'normal'
       ? '<div class="inline-actions">' +
           '<button class="btn ghost" onclick="submitHideCategory(\'' + categoryId + '\', ' +
-            (!c.hidden) + ')">' + (c.hidden ? 'Bring it back' : 'Hide category') + '</button>' +
+            (!raw.hidden) + ')">' + (raw.hidden ? 'Bring it back' : 'Hide category') + '</button>' +
           '<button class="btn danger" onclick="submitDeleteCategory(\'' + categoryId + '\')">' +
             'Delete</button>' +
         '</div>'
@@ -911,34 +1559,6 @@ function submitMove(categoryId) {
     fromCategoryId: into ? other : categoryId,
     toCategoryId: into ? categoryId : other
   }, 'Budget moved');
-}
-
-// --- income plan -------------------------------------------------------------
-
-function openIncomePlan(recurringId) {
-  var r = S.recurring.filter(function (x) { return x.id === recurringId; })[0];
-  if (!r) return;
-  var lines = r.splits.map(function (s) {
-    return '<div class="split-row"><span>' + esc(categoryName(s.categoryId)) + '</span>' +
-           '<span class="num" style="text-align:right">' + money(s.amount) + '</span><span></span></div>';
-  }).join('');
-
-  openModal('Assign from income plan',
-    '<p class="split-foot" style="border-radius:9px;margin-bottom:14px">' +
-      'Your plan splits <b class="num">' + money(r.totalAmount) + '</b> across ' + r.splits.length +
-      ' categories on day ' + r.dayOfMonth + '. Applying it sets those assignments for ' +
-      monthLabel(MONTH) + '.</p>' +
-    '<div class="splits" style="max-height:38vh;overflow-y:auto;margin-bottom:14px">' + lines + '</div>' +
-    '<label class="check"><input type="checkbox" id="planReplace"> Replace what is already assigned</label>' +
-    '<button class="btn" onclick="submitIncomePlan(\'' + r.id + '\')">Assign to ' +
-      monthLabel(MONTH) + '</button>');
-}
-
-function submitIncomePlan(id) {
-  call('applyIncomePlan', {
-    month: MONTH, recurringId: id,
-    replace: document.getElementById('planReplace').checked
-  }, 'Budget assigned');
 }
 
 // --- categories --------------------------------------------------------------
@@ -1012,10 +1632,6 @@ function openAccount(id) {
       '<span class="amount num">' + money(a.balance) + '</span>' +
       '<span class="caption">' + kind + (a.type === 'credit' && a.balance < 0 ? ' — owed' : '') + '</span>' +
     '</div>' +
-    field('Set the balance to what the bank says',
-      '<div class="amount-field"><input id="acNewBalance" inputmode="decimal" placeholder="' +
-      a.balance.toFixed(2) + '"></div>') +
-    '<button class="btn" onclick="submitAdjust(\'' + a.id + '\')">Adjust balance</button>' +
     '<div class="inline-actions">' +
       '<button class="btn ghost" onclick="submitArchive(\'' + a.id + '\')">' +
         (a.archived ? 'Restore' : 'Archive') + '</button>' +
@@ -1023,19 +1639,16 @@ function openAccount(id) {
     '</div>');
 }
 
-function submitAdjust(id) {
-  var v = document.getElementById('acNewBalance').value;
-  if (v === '') { toast('Enter the balance you want', true); return; }
-  call('adjustAccountBalance', { month: MONTH, accountId: id, newBalance: parseFloat(v) || 0 },
-       'Balance adjusted');
-}
-
 function submitArchive(id) { call('archiveAccount', { month: MONTH, accountId: id }, 'Account updated'); }
 
 function submitDeleteAccount(id, force) {
+  beginBusy();
   api('deleteAccount', { month: MONTH, accountId: id, force: force })
-    .then(function (state) { S = state; closeModal(); render(); toast('Account deleted'); })
+    .then(function (state) {
+      endBusy(); S = state; invalidateReflect(); closeModal(); render(); toast('Account deleted');
+    })
     .catch(function (err) {
+      endBusy();
       var msg = cleanError(err);
       if (msg.indexOf('still has') >= 0 && !force) {
         openModal('Delete this account?',
@@ -1049,6 +1662,105 @@ function submitDeleteAccount(id, force) {
     });
 }
 
+// --- theme --------------------------------------------------------------------
+
+/*
+ * Switching a theme is one attribute on <html>; everything else is CSS. The
+ * swatch hexes are duplicated from Estilos.html on purpose — a card has to
+ * paint the palette it *would* switch to, which the live tokens cannot do.
+ * Order: --bg, --action, --pos, --neg.
+ */
+var THEMES = [
+  { id: 'midnight',  label: 'Medianoche', dark: true,  desc: 'Azul marino oscuro, el de siempre',
+    swatches: ['#05070D', '#5558F0', '#8BC34A', '#E5534B'] },
+  { id: 'bosque',    label: 'Bosque',     dark: true,  desc: 'Oscuro cálido: verde profundo y oro',
+    swatches: ['#0B120E', '#C9A227', '#4FC79A', '#E07A6B'] },
+  { id: 'oceano',    label: 'Océano',     dark: true,  desc: 'Azul petróleo profundo y turquesa',
+    swatches: ['#061317', '#2BB3B1', '#3FD0C0', '#FF7B6B'] },
+  { id: 'grafito',   label: 'Grafito',    dark: true,  desc: 'Negro puro y grises, acento ámbar',
+    swatches: ['#000000', '#F08A24', '#FFA347', '#F0457A'] },
+  { id: 'ciruela',   label: 'Ciruela',    dark: true,  desc: 'Morado vino con acento rosa',
+    swatches: ['#120A14', '#E0679A', '#F49AC1', '#FF7A45'] },
+  { id: 'papel',     label: 'Papel',      dark: false, desc: 'Claro y cálido: hueso, tinta e índigo',
+    swatches: ['#F7F4EE', '#4B4AD6', '#4544C8', '#C0453C'] },
+  { id: 'terracota', label: 'Terracota',  dark: false, desc: 'Crema durazno y barro cocido',
+    swatches: ['#FBF3EC', '#B5532F', '#A84E2C', '#8A1E66'] },
+  { id: 'niebla',    label: 'Niebla',     dark: false, desc: 'Gris azulado frío y azul acero',
+    swatches: ['#EEF2F6', '#1F6F8B', '#1F6F8B', '#C0392B'] },
+  { id: 'lavanda',   label: 'Lavanda',    dark: false, desc: 'Lila suave y violeta ciruela',
+    swatches: ['#F5F2FA', '#6C3FB0', '#6C3FB0', '#B8325A'] },
+  { id: 'girasol',   label: 'Girasol',    dark: false, desc: 'Crema mantequilla y azul cobalto',
+    swatches: ['#FBF6E6', '#2D4EA2', '#2D4EA2', '#C0392B'] }
+];
+
+var THEME_SAVE = null;
+
+function themeIsValid(id) {
+  return THEMES.some(function (t) { return t.id === id; });
+}
+
+/** localStorage first (it is what painted the page), then whatever the server has. */
+function currentTheme() {
+  var stored = null;
+  try { stored = localStorage.getItem('theme'); } catch (e) {}
+  if (themeIsValid(stored)) return stored;
+  var fromServer = S && S.config && S.config.theme;
+  return themeIsValid(fromServer) ? fromServer : 'midnight';
+}
+
+function applyTheme(id) {
+  if (!themeIsValid(id)) id = 'midnight';
+  if (id === 'midnight') document.documentElement.removeAttribute('data-theme');
+  else document.documentElement.setAttribute('data-theme', id);
+  try { localStorage.setItem('theme', id); } catch (e) {}
+}
+
+/**
+ * The point of the picker is flipping between two themes to compare them, so a
+ * tap repaints and nothing else: the sheet stays open, no toast, no busy state.
+ * The server copy (so the choice follows you to another device) is saved on a
+ * debounce and its result ignored — a theme is a preference, not budget data.
+ */
+function pickTheme(id) {
+  applyTheme(id);
+  paintThemePicker();
+  if (THEME_SAVE) clearTimeout(THEME_SAVE);
+  THEME_SAVE = setTimeout(function () {
+    THEME_SAVE = null;
+    api('setTheme', { theme: id, month: MONTH }).catch(function () {});
+  }, 600);
+}
+
+function themeCard(t, active) {
+  return '<button class="theme-card' + (active ? ' on' : '') + '" onclick="pickTheme(\'' + t.id + '\')"' +
+         ' aria-pressed="' + active + '">' +
+         '<span class="theme-swatch" aria-hidden="true">' +
+           t.swatches.map(function (c) { return '<i style="background:' + c + '"></i>'; }).join('') +
+         '</span>' +
+         '<span class="label"><b>' + esc(t.label) + '</b><span>' + esc(t.desc) + '</span></span>' +
+         '<span class="tick">' + (active ? ICON.check : '') + '</span>' +
+         '</button>';
+}
+
+function paintThemePicker() {
+  var now = currentTheme();
+  function group(title, dark) {
+    return '<h3 class="theme-group">' + title + '</h3>' +
+      '<div class="theme-grid">' +
+        THEMES.filter(function (t) { return t.dark === dark; })
+              .map(function (t) { return themeCard(t, t.id === now); }).join('') +
+      '</div>';
+  }
+  document.getElementById('modalBody').innerHTML =
+    group('Oscuros', true) + group('Claros', false) +
+    '<p class="theme-hint">Se aplica al instante. Tocá otro para comparar.</p>';
+}
+
+function openThemePicker() {
+  openModal('Apariencia', '');
+  paintThemePicker();
+}
+
 // --- boot ---------------------------------------------------------------------
 
 function load() {
@@ -1056,6 +1768,8 @@ function load() {
   api('getState', MONTH).then(function (state) {
     S = state;
     MONTH = state.month;
+    // First visit from this browser: take the theme the account last chose.
+    applyTheme(currentTheme());
     render();
   }).catch(function (err) {
     document.getElementById('panel-plan').innerHTML =
@@ -1071,8 +1785,13 @@ document.addEventListener('DOMContentLoaded', function () {
   });
   document.getElementById('fab').addEventListener('click', function () { openTxn(); });
   document.getElementById('modalClose').addEventListener('click', closeModal);
+  document.getElementById('modalBack').addEventListener('click', popSheet);
   document.getElementById('scrim').addEventListener('click', closeModal);
-  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeModal(); });
+  window.addEventListener('scroll', syncTopbarStuck, { passive: true });
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape') return;
+    if (SHEET_STACK.length) popSheet(); else closeModal();
+  });
   load();
 });
 </script>
