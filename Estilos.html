@@ -691,6 +691,48 @@ svg.i.fill { fill: currentColor; stroke: none; }
 .legend span { display: flex; align-items: center; gap: 6px; }
 .legend i { width: 10px; height: 10px; border-radius: 3px; }
 
+/* Average by category: ranking with a sparkline per row, tap for the months. */
+.seg { margin-left: auto; display: flex; padding: 3px; gap: 2px; background: var(--raised); border-radius: 999px; }
+.seg button {
+  border: 0; background: transparent; color: var(--ink-soft);
+  font: inherit; font-size: 12px; font-weight: 600;
+  padding: 5px 10px; border-radius: 999px; cursor: pointer;
+}
+.seg button.on { background: var(--action); color: var(--action-ink); }
+.report .sub { margin: 10px 0 4px; color: var(--ink-soft); font-size: 13px; }
+.avg-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 14px;
+  width: 100%;
+  padding: 13px 0;
+  border: 0;
+  border-top: 1px solid var(--rule);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.avg-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
+.avg-row .avg { font-weight: 700; }
+.avg-row .avg small { color: var(--ink-faint); font-weight: 500; font-size: 12px; }
+.spark { grid-column: 1 / -1; display: flex; align-items: flex-end; gap: 3px; height: 22px; }
+.spark i { flex: 1; min-height: 2px; border-radius: 2px 2px 0 0; background: var(--action); }
+.spark i.now, .avg-detail .col.now .bar i { opacity: 0.4; }
+.spark i.out-of-range { background: var(--rule-firm); }
+.avg-detail { padding: 2px 0 14px; }
+.avg-detail .cols { display: flex; align-items: flex-end; gap: 6px; height: 110px; padding-top: 8px; }
+.avg-detail .col { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: flex-end; height: 100%; }
+.avg-detail .bar { flex: 1; display: flex; align-items: flex-end; }
+.avg-detail .bar i { display: block; width: 100%; min-height: 2px; border-radius: 4px 4px 0 0; background: var(--action); }
+.avg-detail .v { text-align: center; font-size: 10px; color: var(--ink-soft); padding-top: 4px; white-space: nowrap; overflow: hidden; }
+.avg-detail .m { text-align: center; font-size: 11px; color: var(--ink-faint); padding-top: 2px; }
+.avg-detail .extremes { margin-top: 10px; font-size: 12px; color: var(--ink-soft); }
+.show-all { display: block; width: 100%; padding: 12px 0 2px; border: 0; border-top: 1px solid var(--rule);
+            background: transparent; color: var(--action-soft); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+
 /* --- chrome -------------------------------------------------------------- */
 
 .tabbar {

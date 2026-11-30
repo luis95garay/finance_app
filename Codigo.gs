@@ -731,21 +731,37 @@ function getReflect(month) {
     else assets = round2_(assets + a.balance);
   });
 
-  // Same flows as the cards above, so the chart and the month figures agree.
-  var trend = [];
-  for (var i = 5; i >= 0; i--) {
+  // Twelve months of the same flows as the cards above, so the chart, the month
+  // figures and the per-category averages all agree. The client slices 3/6/12 out
+  // of this without another round trip.
+  var months = [], flowsBy = [];
+  for (var i = 11; i >= 0; i--) {
     var mm = addMonths_(month, -i);
-    var f = i === 0 ? flows : monthFlows_(mm, txns, accounts, today);
-    var s = Object.keys(f.spent).reduce(function (sum, k) { return round2_(sum + f.spent[k]); }, 0);
-    trend.push({ month: mm, spent: s, income: f.income });
+    months.push(mm);
+    flowsBy.push(i === 0 ? flows : monthFlows_(mm, txns, accounts, today));
   }
+  var trend = months.slice(-6).map(function (mm, k) {
+    var f = flowsBy[6 + k];
+    var s = Object.keys(f.spent).reduce(function (sum, key) { return round2_(sum + f.spent[key]); }, 0);
+    return { month: mm, spent: s, income: f.income };
+  });
+  var catRows = [];
+  st.categories.forEach(function (c) {
+    if (c.type !== 'normal') return;
+    var series = flowsBy.map(function (f) { return f.spent[c.id] || 0; });
+    if (series.some(function (v) { return v > 0; })) {
+      catRows.push({ id: c.id, name: c.name, group: c.groupName, spent: series });
+    }
+  });
 
   return {
     month: month, spent: spent, budgeted: budgeted,
     pct: budgeted > 0 ? Math.round(spent / budgeted * 100) : 0,
     income: st.monthIncome, readyToAssign: st.readyToAssign,
     debt: debt, assets: assets, netWorth: st.netWorth,
-    byCategory: byCategory.slice(0, 40), top: byCategory.slice(0, 5), trend: trend
+    byCategory: byCategory.slice(0, 40), top: byCategory.slice(0, 5), trend: trend,
+    categoryTrend: { months: months, currentMonth: today.slice(0, 7),
+                     firstMonth: earliestMonth_(), rows: catRows }
   };
 }
 

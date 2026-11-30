@@ -23,6 +23,11 @@ var BUSY = false;
 /** Any change to the budget makes the cached Reflect page stale. */
 function invalidateReflect() { REFLECT = null; REFLECT_GEN++; }
 
+// "Average by category" card: how many months it looks at, which row is open,
+// and whether the list goes past the top few. Purely presentational.
+var REFLECT_WINDOW = 6, REFLECT_OPEN_CAT = null, REFLECT_SHOW_ALL = false;
+var AVG_TOP = 8;
+
 // --- server -----------------------------------------------------------------
 
 function api(name, payload) {
@@ -735,6 +740,8 @@ function renderReflect() {
     html += '</section>';
   }
 
+  html += averageCard(r.categoryTrend);
+
   var active =r.trend.filter(function (t) { return t.spent > 0 || t.income > 0; });
   var avgSpent = active.reduce(function (s, t) { return s + t.spent; }, 0) / (active.length || 1);
   var avgIncome = active.reduce(function (s, t) { return s + t.income; }, 0) / (active.length || 1);
@@ -767,6 +774,104 @@ function renderReflect() {
 
   el.innerHTML = html;
 }
+
+/**
+ * Per-category monthly average over the last `win` months of a getReflect
+ * categoryTrend. Only closed months count — a month still running would drag the
+ * average down — and nothing before the first month with data, so a new budget
+ * isn't diluted by empty months. With no closed month yet, the running one is all
+ * there is, and it is used.
+ */
+function categoryAverages(ct, win) {
+  var n = ct.months.length, from = Math.max(0, n - win);
+  var months = ct.months.slice(from);
+  var counted = [];
+  months.forEach(function (m, i) {
+    if (m >= ct.firstMonth && m < ct.currentMonth) counted.push(i);
+  });
+  var soFar = false;
+  if (!counted.length) {
+    var cur = months.indexOf(ct.currentMonth);
+    if (cur >= 0) { counted.push(cur); soFar = true; }
+  }
+  var rows = ct.rows.map(function (row) {
+    var series = row.spent.slice(from);
+    var sum = counted.reduce(function (s, i) { return s + series[i]; }, 0);
+    return { id: row.id, name: row.name, group: row.group, series: series,
+             avg: counted.length ? Math.round(sum / counted.length * 100) / 100 : 0 };
+  }).filter(function (row) { return row.avg > 0.004; });
+  rows.sort(function (a, b) { return b.avg - a.avg || (a.name < b.name ? -1 : 1); });
+  return { months: months, rows: rows, basis: counted.length, soFar: soFar };
+}
+
+function moneyShort(n) { return currency() + Math.round(Number(n) || 0).toLocaleString('en-US'); }
+
+function averageCard(ct) {
+  if (!ct) return '';
+  var a = categoryAverages(ct, REFLECT_WINDOW);
+  var html = '<section class="card report" id="avgCard">' +
+    '<div class="report-head">' + ICON.chart + '<span>Average by category</span>' +
+      '<div class="seg" role="group" aria-label="Months">' + [3, 6, 12].map(function (n) {
+        return '<button class="' + (n === REFLECT_WINDOW ? 'on' : '') + '" aria-pressed="' +
+               (n === REFLECT_WINDOW) + '" onclick="setReflectWindow(' + n + ')">' + n + 'm</button>';
+      }).join('') + '</div>' +
+    '</div>';
+  if (!a.rows.length) {
+    return html + '<p class="faint">Spend a few weeks and your averages will show up here.</p></section>';
+  }
+  html += '<p class="sub">' + (a.soFar ? 'Monthly spending · this month so far'
+    : 'Monthly average · last ' + a.basis + ' closed month' + (a.basis === 1 ? '' : 's')) + '</p>';
+
+  var shown = REFLECT_SHOW_ALL ? a.rows : a.rows.slice(0, AVG_TOP);
+  shown.forEach(function (row) {
+    var peak = Math.max.apply(null, row.series.concat([0.01]));
+    var open = REFLECT_OPEN_CAT === row.id;
+    html += '<button class="avg-row" aria-expanded="' + open + '" onclick="toggleReflectCat(\'' + row.id + '\')">' +
+      '<span class="name">' + esc(row.name) + '</span>' +
+      '<span class="avg num">' + money(row.avg) + ' <small>/ mo</small></span>' +
+      '<span class="spark" aria-hidden="true">' + row.series.map(function (v, i) {
+        var m = a.months[i];
+        var cls = m === ct.currentMonth ? 'now' : (m < ct.firstMonth || m > ct.currentMonth ? 'out-of-range' : '');
+        return '<i class="' + cls + '" style="height:' + Math.max(8, v / peak * 100) + '%"></i>';
+      }).join('') + '</span></button>';
+    if (open) html += averageDetail(row, a.months, ct.currentMonth, peak, a.soFar);
+  });
+  if (a.rows.length > AVG_TOP) {
+    html += '<button class="show-all" onclick="toggleReflectAll()">' +
+      (REFLECT_SHOW_ALL ? 'Show top ' + AVG_TOP : 'Show all ' + a.rows.length + ' categories') + '</button>';
+  }
+  return html + '</section>';
+}
+
+/** One category month by month, with its best and worst closed month. */
+function averageDetail(row, months, currentMonth, peak, soFar) {
+  var html = '<div class="avg-detail"><div class="cols">';
+  var hi = null, lo = null;
+  row.series.forEach(function (v, i) {
+    var m = months[i], now = m === currentMonth;
+    html += '<div class="col' + (now ? ' now' : '') + '">' +
+      '<div class="bar"><i style="height:' + Math.max(2, v / peak * 100) + '%"></i></div>' +
+      '<div class="v num">' + (v > 0.004 ? moneyShort(v) : '–') + '</div>' +
+      '<div class="m">' + shortMonth(m) + (now ? '*' : '') + '</div></div>';
+    if (m < currentMonth && v > 0.004) {
+      if (!hi || v > hi.v) hi = { m: m, v: v };
+      if (!lo || v < lo.v) lo = { m: m, v: v };
+    }
+  });
+  html += '</div>';
+  if (hi) {
+    html += '<div class="extremes">Highest: ' + shortMonth(hi.m) + ' ' + money(hi.v) +
+            (lo && lo.m !== hi.m ? ' · Lowest: ' + shortMonth(lo.m) + ' ' + money(lo.v) : '') + '</div>';
+  }
+  if (months.indexOf(currentMonth) >= 0) {
+    html += '<div class="extremes">* in progress' + (soFar ? '' : ', not in the average') + '</div>';
+  }
+  return html + '</div>';
+}
+
+function setReflectWindow(n) { REFLECT_WINDOW = n; renderReflect(); }
+function toggleReflectCat(id) { REFLECT_OPEN_CAT = REFLECT_OPEN_CAT === id ? null : id; renderReflect(); }
+function toggleReflectAll() { REFLECT_SHOW_ALL = !REFLECT_SHOW_ALL; renderReflect(); }
 
 function stat(value, key, tone) {
   return '<div class="stat"><span class="v num ' + (tone || '') + '">' + value + '</span>' +

@@ -191,7 +191,7 @@ abre el formulario de movimientos.
 | **Plan** | Los sobres por grupo, con columnas *Assigned* (editable tocando el monto) y *Available*. Tocá el nombre del mes para cambiarlo. Íconos: mostrar categorías ocultas, agregar categoría y menú ⋮ (elegir mes, etc.). |
 | **Spending** | Movimientos del mes por fecha, con sección *Scheduled* para los programados (en el mes en curso, lo que viene hasta fin del mes siguiente, cada uno con **Post now** para registrarlo hoy). La lupa abre búsqueda y filtro por cuenta; ⋮ cambia de mes. |
 | **Accounts** | Cuentas agrupadas en Cash, Credit y Tracking, más el patrimonio. ⊕ agrega una cuenta; tocando una cuenta podés corregir su saldo (*Adjust balance*), archivarla o borrarla. |
-| **Reflect** | Desglose de gasto del mes; indicadores del mes (gastado, % de los sobres usados, ingreso recibido, deuda de tarjetas); *Where it went* con cada categoría: gastado de lo disponible, % y barra; ingreso vs. gasto de los últimos seis meses; efectivo y patrimonio. |
+| **Reflect** | Desglose de gasto del mes; indicadores del mes (gastado, % de los sobres usados, ingreso recibido, deuda de tarjetas); *Where it went* con cada categoría: gastado de lo disponible, % y barra; *Average by category*: tus categorías ordenadas por gasto promedio mensual (de los últimos 3, 6 o 12 meses cerrados; el mes en curso no entra) con una mini-barra por mes, y tocando una ves su evolución mes a mes; ingreso vs. gasto de los últimos seis meses; efectivo y patrimonio. |
 
 **Sobres fijados (Pinned):** en Home tocá **Edit**, marcá los sobres que querés ver y
 **Save**. Se guardan en la hoja `Config` (clave `pinnedCategories`), así que se ven igual en
