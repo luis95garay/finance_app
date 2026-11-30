@@ -1554,12 +1554,26 @@ function submitDeleteAccount(id, force) {
  * paint the palette it *would* switch to, which the live tokens cannot do.
  */
 var THEMES = [
-  { id: 'midnight', label: 'Medianoche', desc: 'Azul marino oscuro, el de siempre',
+  { id: 'midnight',  label: 'Medianoche', dark: true,  desc: 'Azul marino oscuro, el de siempre',
     swatches: ['#05070D', '#111527', '#5558F0', '#8BC34A'] },
-  { id: 'papel',    label: 'Papel',      desc: 'Claro y cálido: hueso, tinta e índigo',
+  { id: 'bosque',    label: 'Bosque',     dark: true,  desc: 'Oscuro cálido: verde profundo y oro',
+    swatches: ['#0B120E', '#14201A', '#C9A227', '#6FBF73'] },
+  { id: 'oceano',    label: 'Océano',     dark: true,  desc: 'Azul petróleo profundo y turquesa',
+    swatches: ['#061317', '#0E2228', '#2BB3B1', '#7CCB6B'] },
+  { id: 'grafito',   label: 'Grafito',    dark: true,  desc: 'Negro puro y grises, acento ámbar',
+    swatches: ['#000000', '#141414', '#F08A24', '#7FC15A'] },
+  { id: 'ciruela',   label: 'Ciruela',    dark: true,  desc: 'Morado vino con acento rosa',
+    swatches: ['#120A14', '#1F1324', '#E0679A', '#8CC47A'] },
+  { id: 'papel',     label: 'Papel',      dark: false, desc: 'Claro y cálido: hueso, tinta e índigo',
     swatches: ['#F7F4EE', '#FFFFFF', '#4B4AD6', '#3E7B3A'] },
-  { id: 'bosque',   label: 'Bosque',     desc: 'Oscuro cálido: verde profundo y oro',
-    swatches: ['#0B120E', '#14201A', '#C9A227', '#6FBF73'] }
+  { id: 'terracota', label: 'Terracota',  dark: false, desc: 'Crema durazno y barro cocido',
+    swatches: ['#FBF3EC', '#FFFFFF', '#B5532F', '#4A7A2B'] },
+  { id: 'niebla',    label: 'Niebla',     dark: false, desc: 'Gris azulado frío y azul acero',
+    swatches: ['#EEF2F6', '#FFFFFF', '#1F6F8B', '#2F7D4F'] },
+  { id: 'lavanda',   label: 'Lavanda',    dark: false, desc: 'Lila suave y violeta ciruela',
+    swatches: ['#F5F2FA', '#FFFFFF', '#6C3FB0', '#3D7A45'] },
+  { id: 'girasol',   label: 'Girasol',    dark: false, desc: 'Crema mantequilla y azul cobalto',
+    swatches: ['#FBF6E6', '#FFFFFF', '#2D4EA2', '#3E7B3A'] }
 ];
 
 var THEME_SAVE = null;
@@ -1613,10 +1627,15 @@ function themeCard(t, active) {
 
 function paintThemePicker() {
   var now = currentTheme();
+  function group(title, dark) {
+    return '<h3 class="theme-group">' + title + '</h3>' +
+      '<div class="theme-grid">' +
+        THEMES.filter(function (t) { return t.dark === dark; })
+              .map(function (t) { return themeCard(t, t.id === now); }).join('') +
+      '</div>';
+  }
   document.getElementById('modalBody').innerHTML =
-    '<div class="theme-grid">' +
-      THEMES.map(function (t) { return themeCard(t, t.id === now); }).join('') +
-    '</div>' +
+    group('Oscuros', true) + group('Claros', false) +
     '<p class="theme-hint">Se aplica al instante. Tocá otro para comparar.</p>';
 }
 

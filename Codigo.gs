@@ -34,7 +34,8 @@ var CC_GROUP = 'Credit Card Payments';
 var DEFAULTS = { currency: '$', locale: 'en-US', schemaVersion: '4', theme: 'midnight' };
 
 // Palettes the web app ships; see Estilos.html. An unknown value falls back to midnight.
-var THEMES = ['midnight', 'papel', 'bosque'];
+var THEMES = ['midnight', 'bosque', 'oceano', 'grafito', 'ciruela',
+              'papel', 'terracota', 'niebla', 'lavanda', 'girasol'];
 
 // ---------------------------------------------------------------------------
 // Web app entry points

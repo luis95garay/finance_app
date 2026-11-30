@@ -14,7 +14,9 @@
     (function () {
       try {
         var t = localStorage.getItem('theme');
-        if (t === 'papel' || t === 'bosque') document.documentElement.setAttribute('data-theme', t);
+        // Every theme but the default 'midnight'; keep in sync with THEMES in Script.html.
+        var known = ['bosque', 'oceano', 'grafito', 'ciruela', 'papel', 'terracota', 'niebla', 'lavanda', 'girasol'];
+        if (known.indexOf(t) >= 0) document.documentElement.setAttribute('data-theme', t);
       } catch (e) {}
     })();
   </script>

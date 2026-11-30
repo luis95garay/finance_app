@@ -197,14 +197,21 @@ abre el formulario de movimientos.
 **Save**. Se guardan en la hoja `Config` (clave `pinnedCategories`), así que se ven igual en
 todos tus dispositivos. Al instalar por primera vez la tarjeta arranca vacía.
 
-**Apariencia (tres temas):** en **Home**, el ícono ◐ de la esquina superior derecha abre
-*Apariencia* con tres diseños:
+**Apariencia (diez temas):** en **Home**, el ícono ◐ de la esquina superior derecha abre
+*Apariencia* con diez diseños, agrupados en oscuros y claros:
 
-| Tema | Cómo se ve |
-|---|---|
-| **Medianoche** | El original: azul marino oscuro, pastillas de color sobre filas casi negras. |
-| **Papel** | Claro y cálido: fondo hueso, tinta café, índigo para lo que se toca y verde salvia. |
-| **Bosque** | Oscuro cálido: verdes profundos con acentos dorados. |
+| Tema | Tipo | Cómo se ve |
+|---|---|---|
+| **Medianoche** | Oscuro | El original: azul marino oscuro, pastillas de color sobre filas casi negras. |
+| **Bosque** | Oscuro | Cálido: verdes profundos con acentos dorados. |
+| **Océano** | Oscuro | Azul petróleo profundo con turquesa. |
+| **Grafito** | Oscuro | Negro puro y grises neutros, acento ámbar (ideal para pantallas OLED). |
+| **Ciruela** | Oscuro | Morado vino con acento rosa. |
+| **Papel** | Claro | Cálido: fondo hueso, tinta café, índigo para lo que se toca y verde salvia. |
+| **Terracota** | Claro | Crema durazno con barro cocido. |
+| **Niebla** | Claro | Gris azulado frío con azul acero. |
+| **Lavanda** | Claro | Lila suave con violeta ciruela. |
+| **Girasol** | Claro | Crema mantequilla con azul cobalto. |
 
 Tocá uno y se aplica al instante, sin cerrar la ventana, así podés ir y volver comparando. La
 elección queda en el navegador (para que no parpadee al abrir) y también en la hoja `Config`

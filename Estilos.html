@@ -1,12 +1,23 @@
 <style>
 /* ---------------------------------------------------------------------------
-   Three palettes, one layout. Every colour in this file is a custom property;
+   Ten palettes, one layout. Every colour in this file is a custom property;
    a theme is nothing but a block of token overrides keyed on <html data-theme>,
-   so switching one is a single attribute write and no re-render.
+   so switching one is a single attribute write and no re-render. The id list
+   is repeated in Script.html (THEMES), Index.html (pre-paint) and Codigo.gs
+   (THEMES); all four have to agree.
 
-     midnight  the original: dark navy, YNAB-mobile flavoured  (the default)
-     papel     warm paper: bone, ink brown, indigo, sage
-     bosque    warm dark: deep forest green with gold accents
+     dark:
+     midnight   the original: dark navy, YNAB-mobile flavoured  (the default)
+     bosque     warm dark: deep forest green with gold accents
+     oceano     deep petrol blue with turquoise
+     grafito    true black (OLED), neutral greys, amber
+     ciruela    wine-purple with rose
+     light:
+     papel      warm paper: bone, ink brown, indigo, sage
+     terracota  peach cream with burnt clay
+     niebla     cool blue-grey with steel teal
+     lavanda    soft lilac with plum violet
+     girasol    butter cream with cobalt blue
 
    Two rules to keep in mind when editing a palette:
      - --pos, --warn and --neg are each used both as a fill (pills, banners) and
@@ -164,6 +175,350 @@
   --chart-4: #7FB0D4;
   --chart-5: #B79BD9;
   --chart-6: #9C8F3F;
+}
+
+/* Océano: deep petrol blue, turquoise wherever indigo would be. */
+:root[data-theme="oceano"] {
+  color-scheme: dark;
+  --bg:          #061317;
+  --bg-rgb:      6, 19, 23;
+  --surface:     #0E2228;
+  --surface-rgb: 14, 34, 40;
+  --raised:      #163038;
+  --field:       #0A1A1F;
+  --ink:         #F0F8F8;
+  --ink-soft:    #A9C3C6;
+  --ink-faint:   #74908F;
+  --rule:        #1A3138;
+  --rule-firm:   #25424A;
+  --pos:         #7CCB6B;
+  --pos-ink:     #0F2408;
+  --warn:        #EEC25A;
+  --warn-ink:    #2E2200;
+  --neg:         #F0776C;
+  --neg-ink:     #2A0B08;
+  --action:      #2BB3B1;
+  --action-soft: #5FD6D3;
+  --action-ink:  #04201F;
+  --tab-bg:      #10262D;
+  --tab-on:      #154B4C;
+
+  --hero-1:      #0F4C5C;
+  --hero-2:      #1A6E74;
+  --hero-3:      #1B7A78;
+  --tag-bg:          #1B333A;
+  --tag-transfer-bg: #163F45;
+  --ico-pos-bg:     #142B17;
+  --ico-pos-line:   #2A4F2C;
+  --ico-neg-bg:     #331A18;
+  --ico-neg-line:   #5A2E2A;
+  --ico-track-bg:   #11373A;
+  --ico-track-line: #1F5C5E;
+  --scrim:        rgba(0, 0, 0, 0.6);
+  --shadow-fab:   0 8px 22px rgba(0, 0, 0, 0.5);
+  --shadow-toast: 0 6px 20px rgba(0, 0, 0, 0.55);
+  --spin-track:   rgba(255, 255, 255, 0.35);
+  --chart-1: #2BB3B1;
+  --chart-2: #7CCB6B;
+  --chart-3: #EEC25A;
+  --chart-4: #F0776C;
+  --chart-5: #6FA8DC;
+  --chart-6: #B79BD9;
+}
+
+/* Grafito: true black for OLED screens, neutral greys, amber accent. */
+:root[data-theme="grafito"] {
+  color-scheme: dark;
+  --bg:          #000000;
+  --bg-rgb:      0, 0, 0;
+  --surface:     #141414;
+  --surface-rgb: 20, 20, 20;
+  --raised:      #1F1F1F;
+  --field:       #0A0A0A;
+  --ink:         #F5F5F5;
+  --ink-soft:    #BDBDBD;
+  --ink-faint:   #858585;
+  --rule:        #262626;
+  --rule-firm:   #363636;
+  --pos:         #7FC15A;
+  --pos-ink:     #142608;
+  --warn:        #F2C14E;
+  --warn-ink:    #2E2200;
+  --neg:         #EF5B50;
+  --neg-ink:     #1E0503;
+  --action:      #F08A24;
+  --action-soft: #FFAA55;
+  --action-ink:  #1F1000;
+  --tab-bg:      #121212;
+  --tab-on:      #3D2610;
+
+  --hero-1:      #2E2E2E;
+  --hero-2:      #5A3A1A;
+  --hero-3:      #9A5A1C;
+  --tag-bg:          #232323;
+  --tag-transfer-bg: #3A2814;
+  --ico-pos-bg:     #172A10;
+  --ico-pos-line:   #2E4D22;
+  --ico-neg-bg:     #331614;
+  --ico-neg-line:   #5C2924;
+  --ico-track-bg:   #33230F;
+  --ico-track-line: #5E4019;
+  --scrim:        rgba(0, 0, 0, 0.7);
+  --shadow-fab:   0 8px 22px rgba(0, 0, 0, 0.6);
+  --shadow-toast: 0 6px 20px rgba(0, 0, 0, 0.65);
+  --spin-track:   rgba(255, 255, 255, 0.35);
+  --chart-1: #F08A24;
+  --chart-2: #7FC15A;
+  --chart-3: #F2C14E;
+  --chart-4: #EF5B50;
+  --chart-5: #6FA8DC;
+  --chart-6: #A0A0A0;
+}
+
+/* Ciruela: deep wine-purple night, rose accent. */
+:root[data-theme="ciruela"] {
+  color-scheme: dark;
+  --bg:          #120A14;
+  --bg-rgb:      18, 10, 20;
+  --surface:     #1F1324;
+  --surface-rgb: 31, 19, 36;
+  --raised:      #2B1C32;
+  --field:       #170D1A;
+  --ink:         #F7EEF5;
+  --ink-soft:    #C9B5C6;
+  --ink-faint:   #927C90;
+  --rule:        #2E1E35;
+  --rule-firm:   #3F2A48;
+  --pos:         #8CC47A;
+  --pos-ink:     #15260C;
+  --warn:        #EBC15A;
+  --warn-ink:    #2E2200;
+  --neg:         #F26B5B;
+  --neg-ink:     #2A0B08;
+  --action:      #E0679A;
+  --action-soft: #F294BD;
+  --action-ink:  #2A0716;
+  --tab-bg:      #22152A;
+  --tab-on:      #4E2240;
+
+  --hero-1:      #4A1E52;
+  --hero-2:      #6E2A5C;
+  --hero-3:      #A84477;
+  --tag-bg:          #2C1D33;
+  --tag-transfer-bg: #3E1F3A;
+  --ico-pos-bg:     #1B2A15;
+  --ico-pos-line:   #33502A;
+  --ico-neg-bg:     #3A1A1C;
+  --ico-neg-line:   #62302F;
+  --ico-track-bg:   #3A1730;
+  --ico-track-line: #632A53;
+  --scrim:        rgba(0, 0, 0, 0.6);
+  --shadow-fab:   0 8px 22px rgba(0, 0, 0, 0.5);
+  --shadow-toast: 0 6px 20px rgba(0, 0, 0, 0.55);
+  --spin-track:   rgba(255, 255, 255, 0.35);
+  --chart-1: #E0679A;
+  --chart-2: #8CC47A;
+  --chart-3: #EBC15A;
+  --chart-4: #7FB0D4;
+  --chart-5: #B79BD9;
+  --chart-6: #F26B5B;
+}
+
+/* Terracota: daylight, warm. Peach cream, burnt clay for anything tappable. */
+:root[data-theme="terracota"] {
+  color-scheme: light;
+  --bg:          #FBF3EC;
+  --bg-rgb:      251, 243, 236;
+  --surface:     #FFFFFF;
+  --surface-rgb: 255, 255, 255;
+  --raised:      #F3E6DA;
+  --field:       #FDF9F5;
+  --ink:         #2A1D16;
+  --ink-soft:    #65524A;
+  --ink-faint:   #8F7B70;
+  --rule:        #EEDFD2;
+  --rule-firm:   #E0CDBC;
+  --pos:         #4A7A2B;
+  --pos-ink:     #FFFFFF;
+  --warn:        #946600;
+  --warn-ink:    #FFFFFF;
+  --neg:         #B0263C;
+  --neg-ink:     #FFFFFF;
+  --action:      #B5532F;
+  --action-soft: #9A4424;
+  --action-ink:  #FFFFFF;
+  --tab-bg:      #FFFFFF;
+  --tab-on:      #F6DCCD;
+
+  --hero-1:      #F2B9A0;
+  --hero-2:      #F6D3A8;
+  --hero-3:      #CFE0B4;
+  --tag-bg:          #F3E6DA;
+  --tag-transfer-bg: #F8DFD2;
+  --ico-pos-bg:     #EDF3E5;
+  --ico-pos-line:   #CADCB5;
+  --ico-neg-bg:     #FBE7E9;
+  --ico-neg-line:   #F0C2C8;
+  --ico-track-bg:   #F8E4D8;
+  --ico-track-line: #EBC3AE;
+  --scrim:        rgba(42, 29, 22, 0.35);
+  --shadow-fab:   0 8px 22px rgba(70, 45, 30, 0.18);
+  --shadow-toast: 0 6px 20px rgba(70, 45, 30, 0.2);
+  --spin-track:   rgba(0, 0, 0, 0.18);
+  --chart-1: #B5532F;
+  --chart-2: #4A7A2B;
+  --chart-3: #C98A00;
+  --chart-4: #2E7FA8;
+  --chart-5: #8A6BC8;
+  --chart-6: #8F7B70;
+}
+
+/* Niebla: daylight, cool. Blue-grey mist, steel teal for anything tappable. */
+:root[data-theme="niebla"] {
+  color-scheme: light;
+  --bg:          #EEF2F6;
+  --bg-rgb:      238, 242, 246;
+  --surface:     #FFFFFF;
+  --surface-rgb: 255, 255, 255;
+  --raised:      #E3E9EF;
+  --field:       #F7F9FB;
+  --ink:         #15202B;
+  --ink-soft:    #4D5B69;
+  --ink-faint:   #7A8794;
+  --rule:        #DDE4EA;
+  --rule-firm:   #CCD5DE;
+  --pos:         #2F7D4F;
+  --pos-ink:     #FFFFFF;
+  --warn:        #966800;
+  --warn-ink:    #FFFFFF;
+  --neg:         #C0392B;
+  --neg-ink:     #FFFFFF;
+  --action:      #1F6F8B;
+  --action-soft: #185A72;
+  --action-ink:  #FFFFFF;
+  --tab-bg:      #FFFFFF;
+  --tab-on:      #D3E7EF;
+
+  --hero-1:      #A9CFE0;
+  --hero-2:      #B9C9EE;
+  --hero-3:      #B5E0CC;
+  --tag-bg:          #E3E9EF;
+  --tag-transfer-bg: #D9EAF1;
+  --ico-pos-bg:     #E5F2EA;
+  --ico-pos-line:   #BFDCCB;
+  --ico-neg-bg:     #FBE8E6;
+  --ico-neg-line:   #F0C3BE;
+  --ico-track-bg:   #E0EEF3;
+  --ico-track-line: #B7D6E2;
+  --scrim:        rgba(15, 25, 35, 0.35);
+  --shadow-fab:   0 8px 22px rgba(30, 45, 60, 0.16);
+  --shadow-toast: 0 6px 20px rgba(30, 45, 60, 0.2);
+  --spin-track:   rgba(0, 0, 0, 0.18);
+  --chart-1: #1F6F8B;
+  --chart-2: #2F7D4F;
+  --chart-3: #C98A00;
+  --chart-4: #C0392B;
+  --chart-5: #8A6BC8;
+  --chart-6: #7A8794;
+}
+
+/* Lavanda: daylight, soft lilac. Plum violet for anything tappable. */
+:root[data-theme="lavanda"] {
+  color-scheme: light;
+  --bg:          #F5F2FA;
+  --bg-rgb:      245, 242, 250;
+  --surface:     #FFFFFF;
+  --surface-rgb: 255, 255, 255;
+  --raised:      #ECE6F5;
+  --field:       #FAF8FD;
+  --ink:         #1F1830;
+  --ink-soft:    #5A5070;
+  --ink-faint:   #877E9A;
+  --rule:        #E6E0F0;
+  --rule-firm:   #D6CDE6;
+  --pos:         #3D7A45;
+  --pos-ink:     #FFFFFF;
+  --warn:        #956A00;
+  --warn-ink:    #FFFFFF;
+  --neg:         #BF3B4A;
+  --neg-ink:     #FFFFFF;
+  --action:      #6C3FB0;
+  --action-soft: #5A3296;
+  --action-ink:  #FFFFFF;
+  --tab-bg:      #FFFFFF;
+  --tab-on:      #E4D9F6;
+
+  --hero-1:      #C7B4EE;
+  --hero-2:      #E9B8D8;
+  --hero-3:      #B9DFD0;
+  --tag-bg:          #ECE6F5;
+  --tag-transfer-bg: #E7DDF8;
+  --ico-pos-bg:     #E8F2E9;
+  --ico-pos-line:   #C2DCC6;
+  --ico-neg-bg:     #FBE7EA;
+  --ico-neg-line:   #F0C2C9;
+  --ico-track-bg:   #EEE6FA;
+  --ico-track-line: #D1C0EE;
+  --scrim:        rgba(30, 22, 48, 0.35);
+  --shadow-fab:   0 8px 22px rgba(50, 35, 80, 0.16);
+  --shadow-toast: 0 6px 20px rgba(50, 35, 80, 0.2);
+  --spin-track:   rgba(0, 0, 0, 0.18);
+  --chart-1: #6C3FB0;
+  --chart-2: #3D7A45;
+  --chart-3: #C98A00;
+  --chart-4: #BF3B4A;
+  --chart-5: #2E7FA8;
+  --chart-6: #C0619A;
+}
+
+/* Girasol: daylight, sunny. Butter cream, cobalt blue for anything tappable. */
+:root[data-theme="girasol"] {
+  color-scheme: light;
+  --bg:          #FBF6E6;
+  --bg-rgb:      251, 246, 230;
+  --surface:     #FFFFFF;
+  --surface-rgb: 255, 255, 255;
+  --raised:      #F4ECD2;
+  --field:       #FDFAF0;
+  --ink:         #1F1C12;
+  --ink-soft:    #5B5540;
+  --ink-faint:   #8A836A;
+  --rule:        #EEE6CC;
+  --rule-firm:   #E0D5B2;
+  --pos:         #3E7B3A;
+  --pos-ink:     #FFFFFF;
+  --warn:        #8F6400;
+  --warn-ink:    #FFFFFF;
+  --neg:         #C0392B;
+  --neg-ink:     #FFFFFF;
+  --action:      #2D4EA2;
+  --action-soft: #243F86;
+  --action-ink:  #FFFFFF;
+  --tab-bg:      #FFFFFF;
+  --tab-on:      #DCE3F6;
+
+  /* Pastel on purpose, like Papel: the Home title is dark ink on top of it. */
+  --hero-1:      #F7DB7A;
+  --hero-2:      #F5C28A;
+  --hero-3:      #B7D3F0;
+  --tag-bg:          #F4ECD2;
+  --tag-transfer-bg: #E2E8F7;
+  --ico-pos-bg:     #EAF2E3;
+  --ico-pos-line:   #C5DCB9;
+  --ico-neg-bg:     #FBE8E5;
+  --ico-neg-line:   #F0C4BD;
+  --ico-track-bg:   #E5EAF8;
+  --ico-track-line: #C1CDEE;
+  --scrim:        rgba(35, 30, 15, 0.35);
+  --shadow-fab:   0 8px 22px rgba(70, 60, 20, 0.16);
+  --shadow-toast: 0 6px 20px rgba(70, 60, 20, 0.2);
+  --spin-track:   rgba(0, 0, 0, 0.18);
+  --chart-1: #2D4EA2;
+  --chart-2: #3E7B3A;
+  --chart-3: #C98A00;
+  --chart-4: #C0392B;
+  --chart-5: #8A6BC8;
+  --chart-6: #2E8FA8;
 }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -1137,6 +1492,15 @@ svg.i.fill { fill: currentColor; stroke: none; }
 /* --- theme picker -------------------------------------------------------- */
 
 .theme-grid { display: grid; gap: 10px; margin-bottom: 6px; }
+.theme-group {
+  margin: 18px 2px 8px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+.theme-group:first-child { margin-top: 2px; }
 
 .theme-card {
   display: flex;
