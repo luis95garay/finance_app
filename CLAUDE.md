@@ -89,6 +89,13 @@ Rules encoded there, in priority order:
    row per split carrying the split's own `categoryId`, which *is* activity, so assigning the same
    money on top funds every envelope twice.
 
+   "Post now" (`postRecurringNow` / `postTransactionNow`) is how money that arrives before
+   its scheduled day gets recorded: it posts dated *today* and moves the rule's `lastRunMonth`
+   to the occurrence it consumed (`nextOccurrence_()`), so the nightly trigger's `>=` check
+   skips it. `getState().upcoming` (`upcomingItems_()`, pure) lists real future rows plus each
+   active rule's next occurrence through the end of next month; a rule whose next occurrence
+   already exists as a row has `lastRunMonth` at that month, which keeps it from being listed twice.
+
 If you change any of this, re-run `selfTest()` (in the Apps Script editor, or headless — see
 Testing below) before touching anything else; it encodes these rules as executable assertions.
 

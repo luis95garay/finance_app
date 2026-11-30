@@ -485,6 +485,20 @@ svg.i.fill { fill: currentColor; stroke: none; }
 .sched-head .count { color: var(--ink-faint); font-weight: 500; font-size: 13px; }
 .sched-head .cal { margin-left: auto; color: var(--ink-soft); }
 .sched-empty { padding: 16px 20px; color: var(--ink-faint); font-size: 13px; background: var(--surface); }
+.sched-item .txn { border-bottom: 0; padding-bottom: 8px; }
+.sched-item .txn.virtual { cursor: default; }
+.sched-item .txn.virtual:active { background: var(--surface); }
+.sched-act {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 20px 14px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--surface);
+}
+.sched-act .due { color: var(--ink-faint); font-size: 13px; }
+.sched-act .btn.small { padding: 7px 16px; }
 
 .date-head {
   padding: 26px 20px 16px;

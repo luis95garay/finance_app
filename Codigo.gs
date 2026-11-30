@@ -559,7 +559,8 @@ function getState(month) {
                toAccountId: r.toAccountId, totalAmount: Number(r.totalAmount), memo: r.memo,
                splits: r.splitsJson ? JSON.parse(r.splitsJson) : [],
                active: isTrue_(r.active), lastRunMonth: String(r.lastRunMonth || '') };
-    })
+    }),
+    upcoming: upcomingItems_(readSheet_('Recurring'), txns, todayStr_())
   };
 }
 
@@ -1075,6 +1076,105 @@ function saveRecurring(payload) {
 function deleteRecurring(payload) {
   return withLock_(function () {
     deleteWhere_('Recurring', function (r) { return r.id === payload.id; });
+    return getState(payload.month);
+  });
+}
+
+/**
+ * The next month/date a rule will post on. A rule whose `lastRunMonth` already
+ * covers the current month (it ran, or was posted early) is next due the month
+ * after that. Day 31 clamps to the month's last day, as in runScheduledTransactions.
+ */
+function nextOccurrence_(rule, today) {
+  var cur = monthOf_(today);
+  var last = String(rule.lastRunMonth || '');
+  var month = last >= cur ? addMonths_(last, 1) : cur;
+  var day = Math.min(Number(rule.dayOfMonth) || 1, daysInMonth_(month));
+  return { month: month, date: month + '-' + ('0' + day).slice(-2) };
+}
+
+/** Last month whose scheduled items "Post now" can pull forward: the next one. */
+function upcomingHorizon_(today) { return addMonths_(monthOf_(today), 1); }
+
+/**
+ * What is coming between tomorrow and the end of next month: real future-dated
+ * rows (an imported paycheck, a transaction saved with a future date) plus the
+ * next not-yet-posted occurrence of each active rule. Pure, for selfTest().
+ * A rule whose next occurrence already exists as a real row has its
+ * `lastRunMonth` at that month, so its virtual occurrence lands past the
+ * horizon — never listed twice.
+ */
+function upcomingItems_(rules, txns, today) {
+  var horizon = upcomingHorizon_(today);
+  var real = groupTxns_(txns.filter(function (t) {
+    var d = String(t.date).slice(0, 10);
+    return !isTrue_(t.cleared) && d > today && monthOf_(d) <= horizon;
+  }));
+  var virtual = [];
+  rules.forEach(function (r) {
+    if (!isTrue_(r.active)) return;
+    var occ = nextOccurrence_(r, today);
+    if (occ.month > horizon) return;
+    var total = round2_(Number(r.totalAmount));
+    var sign = r.type === 'income' ? 1 : -1;
+    var splits = r.splitsJson ? JSON.parse(r.splitsJson) : [];
+    virtual.push({ ruleId: r.id, virtual: true, txnId: '', date: occ.date, type: r.type,
+                   accountId: r.accountId, toAccountId: r.toAccountId || '', memo: r.memo,
+                   cleared: false, recurringId: r.id, amount: round2_(sign * total),
+                   splits: splits.map(function (s) {
+                     return { categoryId: s.categoryId, amount: round2_(sign * Math.abs(s.amount)) };
+                   }) });
+  });
+  return real.concat(virtual).sort(function (a, b) {
+    return a.date < b.date ? -1 : a.date > b.date ? 1 : 0;
+  });
+}
+
+/**
+ * "Post now": the money of a rule's next occurrence arrived early. Records it
+ * dated today and moves `lastRunMonth` to the occurrence it consumed, so the
+ * nightly trigger skips it when its day comes (its `>=` check).
+ */
+function postRecurringNow(payload) {
+  return withLock_(function () {
+    var today = todayStr_();
+    var r = readSheet_('Recurring').filter(function (x) { return x.id === payload.ruleId; })[0];
+    if (!r) throw new Error('Scheduled item not found.');
+    if (!isTrue_(r.active)) throw new Error('This schedule is paused.');
+    var occ = nextOccurrence_(r, today);
+    if (occ.month > upcomingHorizon_(today)) throw new Error('Nothing due to post yet.');
+
+    // Same shape as runScheduledTransactions, and likewise no setAssigned_.
+    writeTxnRows_(buildTxnRows_({
+      type: r.type, date: today, accountId: r.accountId, toAccountId: r.toAccountId,
+      amount: Number(r.totalAmount), memo: r.memo, splits: JSON.parse(r.splitsJson || '[]'),
+      recurringId: r.id, cleared: true
+    }));
+    sheet_('Recurring').getRange(r._row, SCHEMA.Recurring.indexOf('lastRunMonth') + 1)
+                       .setValue(occ.month);
+    delete _cache.Recurring;
+    invalidateSnapshotsFrom_(monthOf_(today));
+    return getState(payload.month);
+  });
+}
+
+/** "Post now" for a real future-dated row: re-dates it to today and clears it. */
+function postTransactionNow(payload) {
+  return withLock_(function () {
+    var today = todayStr_();
+    var rows = readSheet_('Transactions').filter(function (t) { return t.txnId === payload.txnId; });
+    if (!rows.length) throw new Error('Transaction not found.');
+    var months = [monthOf_(today)];
+    // Rewritten rather than edited in place so writeTxnRows_ keeps the sheet in date order.
+    var moved = rows.map(function (t) {
+      months.push(String(t.month));
+      var o = {};
+      SCHEMA.Transactions.forEach(function (c) { o[c] = t[c]; });
+      return assign_(o, { date: today, month: monthOf_(today), cleared: true });
+    });
+    deleteWhere_('Transactions', function (t) { return t.txnId === payload.txnId; });
+    writeTxnRows_(moved);
+    invalidateSnapshotsFrom_(months.sort()[0]);
     return getState(payload.month);
   });
 }
@@ -1676,6 +1776,28 @@ function selfTest() {
   eq('a month already over can be locked', isClosedMonth_('2026-09', '2026-10-01') ? 1 : 0, 1);
   eq('the month still running cannot', isClosedMonth_('2026-10', '2026-10-31') ? 1 : 0, 0);
   eq('nor can a future one', isClosedMonth_('2026-11', '2026-10-01') ? 1 : 0, 0);
+
+  // 12. "Post now": the next occurrence of a rule, and what the Scheduled list shows.
+  function is(label, got, want) { eq(label + ' (' + got + ')', got === want ? 1 : 0, 1); }
+  var rule = { id: 'r1', type: 'income', dayOfMonth: 3, accountId: 'cash', totalAmount: 500,
+               splitsJson: JSON.stringify([{ categoryId: 'fun', amount: 500 }]),
+               active: true, lastRunMonth: '2026-10' };
+  is('not yet run this month: due this month', nextOccurrence_(rule, '2026-11-01').date, '2026-11-03');
+  rule.lastRunMonth = '2026-11';
+  is('already ran this month: due next month', nextOccurrence_(rule, '2026-11-30').date, '2026-12-03');
+  is('day 31 clamps in february',
+     nextOccurrence_({ dayOfMonth: 31, lastRunMonth: '2027-01' }, '2027-01-20').date, '2027-02-28');
+  var up = upcomingItems_([rule], [], '2026-11-30');
+  eq('next month\'s paycheck is listed on the 30th', up.length, 1);
+  eq('as income into its envelope', up[0].splits[0].amount, 500);
+  // Posted early: lastRunMonth jumps to the consumed occurrence, so the list
+  // (and the nightly trigger) leave December alone.
+  rule.lastRunMonth = '2026-12';
+  eq('posted early, nothing left inside the horizon', upcomingItems_([rule], [], '2026-11-30').length, 0);
+  // A real future row already covering that occurrence is listed once, not twice.
+  var real = [tx({ date: '2026-12-03', type: 'income', accountId: 'cash', categoryId: 'fun',
+                   amount: 500, cleared: false, recurringId: 'r1' })];
+  eq('a real future row is not doubled by its rule', upcomingItems_([rule], real, '2026-11-30').length, 1);
 
   var msg = out.join('\n') + '\n\n' + pass + ' passed, ' + fail + ' failed.';
   Logger.log(msg);

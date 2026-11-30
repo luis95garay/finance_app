@@ -97,6 +97,10 @@ gastos o transferencias que hayas dejado programados.
 Una regla programada para el día 30 se ejecuta el 28 en febrero (se ajusta al último día del
 mes, nunca se salta). Si el trigger no corrió algún día, se pone al día en la siguiente corrida.
 
+Si un ingreso (o cualquier programado) llega antes de su día, tocá **Post now** en la sección
+*Scheduled* de Spending del mes en curso: se registra con fecha de hoy y la regla no lo vuelve a
+postear cuando llegue el día. Esa sección muestra lo que viene hasta el fin del mes siguiente.
+
 ## 6. Publicar la app
 
 1. En el editor de Apps Script: **Implementar › Nueva implementación**.
@@ -125,7 +129,7 @@ La interfaz imita la app móvil de YNAB. Abajo hay cinco pestañas y el botón
 |---|---|
 | **Home** | Tarjeta **Pinned** con tus sobres favoritos y una tarjeta plegable con el resumen del mes (ingreso, asignado, gastado). |
 | **Plan** | Los sobres por grupo, con columnas *Assigned* (editable tocando el monto) y *Available*. Tocá "Sep 2026 ⌄" para cambiar de mes. Íconos: mostrar categorías ocultas, agregar categoría y menú ⋮ (elegir mes, etc.). |
-| **Spending** | Movimientos del mes por fecha, con sección *Scheduled* para los programados. La lupa abre búsqueda y filtro por cuenta; ⋮ cambia de mes. |
+| **Spending** | Movimientos del mes por fecha, con sección *Scheduled* para los programados (en el mes en curso, lo que viene hasta fin del mes siguiente, cada uno con **Post now** para registrarlo hoy). La lupa abre búsqueda y filtro por cuenta; ⋮ cambia de mes. |
 | **Accounts** | Cuentas agrupadas en Cash, Credit y Tracking, más el patrimonio. ⊕ agrega una cuenta. |
 | **Reflect** | Desglose de gasto del mes; indicadores del mes (gastado, % de los sobres usados, ingreso recibido, deuda de tarjetas); *Where it went* con cada categoría: gastado de lo disponible, % y barra; ingreso vs. gasto de los últimos seis meses; efectivo y patrimonio. |
 

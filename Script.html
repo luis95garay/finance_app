@@ -517,15 +517,25 @@ function renderSpendingList() {
            (!q || txnSearchText(t).indexOf(q) >= 0);
   });
 
-  if (!S.transactions.length) {
+  if (!S.transactions.length && !(MONTH === S.today.slice(0, 7) && (S.upcoming || []).length)) {
     el.innerHTML = emptyState('No transactions in ' + monthLabel(MONTH),
       'Tap the Transaction button to record what you spent, what came in, or money you ' +
       'moved between accounts.', 'Add a transaction', 'openTxn()');
     return;
   }
 
-  var scheduled = txns.filter(function (t) { return !t.cleared && t.date > S.today; });
-  var posted = txns.filter(function (t) { return scheduled.indexOf(t) < 0; });
+  var isFuture = function (t) { return !t.cleared && t.date > S.today; };
+  var posted = txns.filter(function (t) { return !isFuture(t); });
+  // The running month looks ahead: everything due through the end of next month,
+  // including recurring rules not posted yet, each with a "Post now" button for
+  // money that arrived early. Other months keep their own future-dated rows.
+  var current = MONTH === S.today.slice(0, 7);
+  var scheduled = current
+    ? (S.upcoming || []).filter(function (t) {
+        return (!FILTER_ACCOUNT || t.accountId === FILTER_ACCOUNT || t.toAccountId === FILTER_ACCOUNT) &&
+               (!q || txnSearchText(t).indexOf(q) >= 0);
+      })
+    : txns.filter(isFuture).reverse();
 
   var html = '<button class="sched-head" onclick="SCHED_OPEN=!SCHED_OPEN;renderSpendingList()">' +
     '<span class="caret">' + (SCHED_OPEN ? ICON.down : ICON.right) + '</span>Scheduled' +
@@ -533,8 +543,9 @@ function renderSpendingList() {
     '<span class="cal">' + ICON.calendar + '</span></button>';
   if (SCHED_OPEN) {
     html += scheduled.length
-      ? scheduled.slice().reverse().map(txnRow).join('')
-      : '<div class="sched-empty">Nothing scheduled for the rest of ' + monthLabel(MONTH) + '.</div>';
+      ? (current ? scheduled.map(scheduledRow) : scheduled.map(txnRow)).join('')
+      : '<div class="sched-empty">' + (current ? 'Nothing scheduled.'
+          : 'Nothing scheduled for the rest of ' + monthLabel(MONTH) + '.') + '</div>';
   }
 
   if (!posted.length) {
@@ -550,6 +561,17 @@ function renderSpendingList() {
   });
 
   el.innerHTML = html;
+}
+
+/** An upcoming item with its due date and a "Post now" button for early money. */
+function scheduledRow(t, i) {
+  var post = t.virtual
+    ? 'call(\'postRecurringNow\', { ruleId: \'' + t.ruleId + '\', month: MONTH }, \'Posted\')'
+    : 'call(\'postTransactionNow\', { txnId: \'' + t.txnId + '\', month: MONTH }, \'Posted\')';
+  return '<div class="sched-item">' + txnRow(t) +
+    '<div class="sched-act"><span class="due">Due ' + t.date.slice(5, 7) + '/' + t.date.slice(8, 10) +
+      '/' + t.date.slice(0, 4) + '</span>' +
+      '<button class="btn small" onclick="' + post + '">Post now</button></div></div>';
 }
 
 function txnRow(t) {
@@ -568,7 +590,9 @@ function txnRow(t) {
       : categoryName(t.splits.length ? t.splits[0].categoryId : '')) + '</span>';
     acct = accountName(t.accountId);
   }
-  return '<button class="txn" onclick="openTxnDetail(\'' + t.txnId + '\')">' +
+  // A rule's next occurrence has no row yet, so there is nothing to open.
+  return '<button class="txn' + (t.virtual ? ' virtual' : '') + '"' +
+    (t.virtual ? ' tabindex="-1"' : ' onclick="openTxnDetail(\'' + t.txnId + '\')"') + '>' +
     '<div class="txn-main">' + who +
       '<span class="amt num' + (isIn ? ' in' : '') + '">' +
         money(t.type === 'transfer' ? -Math.abs(t.amount) : t.amount, { plus: isIn }) +
@@ -1195,7 +1219,9 @@ function recordAnother() {
 }
 
 function openTxnDetail(txnId) {
-  var t = S.transactions.filter(function (x) { return x.txnId === txnId; })[0];
+  // Next month's scheduled rows are listed from S.upcoming, not S.transactions.
+  var t = S.transactions.concat(S.upcoming || [])
+           .filter(function (x) { return x.txnId && x.txnId === txnId; })[0];
   if (!t) return;
   openTxn({
     txnId: t.txnId, type: t.type, date: t.date, accountId: t.accountId,
