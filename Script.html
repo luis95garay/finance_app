@@ -14,8 +14,14 @@ var SHOW_SEARCH = false;
 var SEARCH = '';
 var SCHED_OPEN = false;
 var HOME_CLOSED = { summary: true };
-var REFLECT = null;
+// Reflect is fetched on its own (getReflect), not part of the state a mutation returns,
+// so it is cached here and has to be dropped whenever the budget changes. REFLECT_GEN
+// lets a reply that left before a change be told apart from a fresh one.
+var REFLECT = null, REFLECT_GEN = 0, REFLECT_LOADING = -1;
 var BUSY = false;
+
+/** Any change to the budget makes the cached Reflect page stale. */
+function invalidateReflect() { REFLECT = null; REFLECT_GEN++; }
 
 // --- server -----------------------------------------------------------------
 
@@ -41,7 +47,7 @@ function call(name, payload, okMessage, opts) {
   return api(name, payload).then(function (state) {
     BUSY = false;
     endBusy();
-    if (state && state.month) { S = state; MONTH = state.month; }
+    if (state && state.month) { S = state; MONTH = state.month; invalidateReflect(); }
     if (!o.keepOpen) closeModal();
     render();
     if (okMessage) toast(okMessage);
@@ -301,7 +307,7 @@ function setTab(t) { TAB = t; window.scrollTo(0, 0); render(); }
 
 function setMonth(m) {
   MONTH = m;
-  REFLECT = null;
+  invalidateReflect();
   if (S) renderTopbar();
   load();
 }
@@ -662,10 +668,19 @@ function renderReflect() {
   var el = document.getElementById('panel-reflect');
   if (!REFLECT || REFLECT.month !== MONTH) {
     el.innerHTML = '<div class="loading">Adding it up&hellip;</div>';
+    var gen = REFLECT_GEN;
+    if (REFLECT_LOADING === gen) return;   // already on its way
+    REFLECT_LOADING = gen;
     api('getReflect', MONTH).then(function (r) {
+      if (gen !== REFLECT_GEN) return;     // the budget changed meanwhile; a newer one follows
+      REFLECT_LOADING = -1;
       REFLECT = r;
       if (TAB === 'reflect') renderReflect();
-    }).catch(function (e) { el.innerHTML = '<div class="loading">' + esc(cleanError(e)) + '</div>'; });
+    }).catch(function (e) {
+      if (gen !== REFLECT_GEN) return;
+      REFLECT_LOADING = -1;
+      el.innerHTML = '<div class="loading">' + esc(cleanError(e)) + '</div>';
+    });
     return;
   }
 
@@ -1408,7 +1423,9 @@ function submitArchive(id) { call('archiveAccount', { month: MONTH, accountId: i
 function submitDeleteAccount(id, force) {
   beginBusy();
   api('deleteAccount', { month: MONTH, accountId: id, force: force })
-    .then(function (state) { endBusy(); S = state; closeModal(); render(); toast('Account deleted'); })
+    .then(function (state) {
+      endBusy(); S = state; invalidateReflect(); closeModal(); render(); toast('Account deleted');
+    })
     .catch(function (err) {
       endBusy();
       var msg = cleanError(err);

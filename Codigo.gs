@@ -663,15 +663,53 @@ function getTransactions(opts) {
   return { total: grouped.length, items: grouped.slice(offset, offset + limit) };
 }
 
+/**
+ * What went out of each category in a month, and what came in as income — counted
+ * row by row, not from activity. Activity is net: a paycheck split straight into
+ * Groceries (+100) followed by a $50 shop leaves activity at +50, which would read
+ * as nothing spent. Same horizon and off-budget rules as computeMonth_(). Pure.
+ *
+ * @return {spent: {categoryId: positive amount}, income: number}
+ */
+function monthFlows_(month, txns, accounts, today) {
+  var isTracking = {};
+  accounts.forEach(function (a) { if (a.type === 'tracking') isTracking[a.id] = true; });
+  var spent = {}, income = 0;
+  function out(catId, amt) {
+    if (amt < 0) spent[catId] = round2_((spent[catId] || 0) - amt);
+  }
+  txns.forEach(function (t) {
+    if (t.month !== month || !t.categoryId) return;
+    if (today && String(t.date) > today) return;
+    var amt = Number(t.amount) || 0;
+    if (t.type === 'transfer') {
+      // Only a transfer carrying a category (buying into a tracking account) is
+      // spending; its on-budget side says which way the money went.
+      if (t.categoryId === RTA) return;
+      var fromIsBudget = !isTracking[t.accountId];
+      out(t.categoryId, fromIsBudget ? amt : -amt);
+      return;
+    }
+    if (isTracking[t.accountId]) return;
+    if (t.type === 'income' && amt > 0) income = round2_(income + amt);
+    if (t.categoryId !== RTA) out(t.categoryId, amt);
+  });
+  return { spent: spent, income: income };
+}
+
 function getReflect(month) {
   ensureSheets_();
   month = month || todayStr_().slice(0, 7);
   var st = getState(month);
 
+  var txns = readSheet_('Transactions'), accounts = readSheet_('Accounts');
+  var today = todayStr_();
+  var flows = monthFlows_(month, txns, accounts, today);
+
   var spent = 0, budgeted = 0, byCategory = [];
   st.categories.forEach(function (c) {
     if (c.type !== 'normal') return;
-    var out = c.activity < 0 ? -c.activity : 0;
+    var out = flows.spent[c.id] || 0;
     var pool = round2_(c.available + out);          // what was available to spend
     if (out > 0 || c.assigned !== 0 || c.available !== 0) {
       byCategory.push({ id: c.id, name: c.name, group: c.groupName, spent: out,
@@ -693,20 +731,13 @@ function getReflect(month) {
     else assets = round2_(assets + a.balance);
   });
 
-  var txns = readSheet_('Transactions');
-  var today = todayStr_();
+  // Same flows as the cards above, so the chart and the month figures agree.
   var trend = [];
   for (var i = 5; i >= 0; i--) {
-    var mm = addMonths_(month, -i), s = 0, inc = 0;
-    txns.forEach(function (t) {
-      if (t.month !== mm || !t.categoryId || t.type === 'transfer') return;
-      // Same horizon as the rest of this page, which comes from getState().
-      if (String(t.date) > today) return;
-      var amt = Number(t.amount) || 0;
-      if (t.categoryId === RTA) inc = round2_(inc + amt);
-      else if (amt < 0) s = round2_(s - amt);
-    });
-    trend.push({ month: mm, spent: s, income: inc });
+    var mm = addMonths_(month, -i);
+    var f = i === 0 ? flows : monthFlows_(mm, txns, accounts, today);
+    var s = Object.keys(f.spent).reduce(function (sum, k) { return round2_(sum + f.spent[k]); }, 0);
+    trend.push({ month: mm, spent: s, income: f.income });
   }
 
   return {
@@ -1834,6 +1865,21 @@ function selfTest() {
   var real = [tx({ date: '2026-12-03', type: 'income', accountId: 'cash', categoryId: 'fun',
                    amount: 500, cleared: false, recurringId: 'r1' })];
   eq('a real future row is not doubled by its rule', upcomingItems_([rule], real, '2026-11-30').length, 1);
+
+  // 12b. Reflect counts what went out, not net activity. A paycheck split straight
+  //      into envelopes (+50) and then spent (-40) is still $40 spent, though the
+  //      envelope's activity reads +10.
+  var t12 = [tx({ date: '2026-11-30', type: 'income', accountId: 'cash', categoryId: 'fun', amount: 50 }),
+             tx({ date: '2026-11-30', type: 'expense', accountId: 'cash', categoryId: 'fun', amount: -20 }),
+             tx({ date: '2026-11-30', type: 'expense', accountId: 'card', categoryId: 'fun', amount: -20 }),
+             tx({ date: '2026-11-30', type: 'transfer', accountId: 'cash', toAccountId: 'inv',
+                  categoryId: 'trans', amount: -15 }),
+             tx({ date: '2026-11-30', type: 'expense', accountId: 'inv', categoryId: 'trans', amount: -99 }),
+             tx({ date: '2026-12-02', type: 'expense', accountId: 'cash', categoryId: 'fun', amount: -7 })];
+  var f12 = monthFlows_('2026-11', t12, accounts, '2026-11-30');
+  eq('income into an envelope does not hide what was spent from it', f12.spent.fun, 40);
+  eq('income sent to an envelope still counts as income', f12.income, 50);
+  eq('buying into tracking counts, spending inside tracking does not', f12.spent.trans, 15);
 
   // 13. Starter envelopes for a new install: plain categories, no clashes, and none
   //     in the card payment group, which only createAccount() may fill.
